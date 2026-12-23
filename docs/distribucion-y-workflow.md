@@ -16,7 +16,7 @@ El repositorio central mantiene una única copia del [skill](../skills/acquire-c
                    ... otros servicios ...
 ```
 
-**Estado:** guía y ejemplo propuestos; aún no se han creado workflows en los consumidores, configurado credenciales, instalado el skill para el usuario ni generado documentos. La plantilla se ha validado con `gh aw` v1.4.8 en un repositorio temporal, sustituyendo la referencia privada por una referencia pública fijada a un SHA. Esa comprobación no ejecuta el workflow ni prueba las credenciales o los permisos de la PoC.
+**Estado:** el piloto de `payment-orchestrator` generó los siete documentos y la rama, pero GitHub bloqueó la creación automática de la PR; se creó una issue y después una PR manual. Los workflows de los otros cuatro servicios están publicados y pendientes de ejecutar y validar.
 
 La documentación generada permanece en cada repositorio. El repositorio central **no recibe una copia automáticamente**, ni se ingiere nada en Foundry IQ. Esa agregación es una fase posterior.
 
@@ -68,6 +68,17 @@ Hacerlo primero en `payment-orchestrator` y repetirlo en los otros cuatro solo c
 
 Las credenciales cumplen funciones distintas: la del motor autoriza inferencia; el secret anterior permite **leer el skill central**; los permisos del job de safe outputs permiten crear la rama y la PR **en el repositorio consumidor**. Los dos primeros no deben dar permisos de escritura al repositorio central.
 
+Para consultar y, con autorización de administración, habilitar mediante CLI la creación de PRs por Actions en el repositorio actual:
+
+```bash
+gh api 'repos/{owner}/{repo}/actions/permissions/workflow'
+gh api --method PUT 'repos/{owner}/{repo}/actions/permissions/workflow' \
+  -F can_approve_pull_request_reviews=true
+gh api 'repos/{owner}/{repo}/actions/permissions/workflow'
+```
+
+La opción afecta a todo el repositorio y permite también aprobar PRs; revisar el riesgo y las políticas de organización antes de habilitarla. No modifica los permisos por defecto del token. Los jobs de publicación siguen necesitando permisos específicos.
+
 ## 4. Crear el workflow independiente
 
 ### 4.1 Inicializar el primer repositorio
@@ -99,6 +110,19 @@ permissions:
 skills:
   - skill: OWNER/knowledge-base-poc/skills/acquire-codebase-knowledge@SHA_CENTRAL
     github-token: ${{ secrets.KNOWLEDGE_BASE_READ_TOKEN }}
+
+pre-agent-steps:
+  - name: Preparar directorio de documentación
+    run: mkdir -p docs/codebase
+  - name: Configurar identidad Git local
+    run: |
+      git config --local user.name "github-actions[bot]"
+      git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+post-steps:
+  - name: Limpiar scan temporal
+    if: always()
+    run: rm -f -- .codebase-scan.txt
 
 tools:
   edit:
@@ -132,8 +156,9 @@ Trabaja exclusivamente sobre el repositorio y commit que se han descargado.
 Registra el SHA analizado mediante git rev-parse HEAD y lee el SHA del skill
 configurado en .github/workflows/generate-codebase-knowledge.md.
 
-Sigue el contrato completo del skill: inspecciona el código y la configuración,
-ejecuta su scan desde la raíz y mantén los siete documentos de docs/codebase/.
+Sigue el skill: inspecciona el código y la configuración, ejecuta su scan desde
+la raíz y mantén los siete documentos de docs/codebase/. La limpieza del scan
+es la única excepción: la realiza el paso post-steps después de tu ejecución.
 Sustenta las afirmaciones con rutas concretas y, cuando sea posible, líneas.
 No infieras requisitos ni intención de negocio no confirmados.
 No incluyas nombres de organizaciones cliente, datos de clientes ni referencias
@@ -142,10 +167,14 @@ a proyectos reales o potenciales. Describe solo el código y su dominio ficticio
 Si falta información, márcala [TODO] o [ASK USER]; no esperes una respuesta
 interactiva ni inventes una. Incluye las preguntas pendientes en la PR.
 No incluyas el archivo temporal de scan, secretos, código ni otros archivos.
+No intentes borrar el scan: lo limpiará el workflow después de tu ejecución.
 
-Si los documentos cambian, solicita una única PR borrador mediante
-create_pull_request en este repositorio. Incluye el SHA de código analizado,
-el SHA del skill configurado, las evidencias y las limitaciones. No hagas merge.
+Si los documentos cambian, crea una rama local y añade únicamente los siete
+archivos permitidos con git add. Haz el commit con git commit -m, sin opciones
+git -c; ejecuta cada comando Git por separado. Solicita después una única PR
+borrador mediante create_pull_request en este repositorio. Incluye el SHA de
+código analizado, el SHA del skill configurado, las evidencias y las
+limitaciones. No hagas merge ni incluyas el scan en el commit.
 Si no hay cambios, finaliza sin crear PR. Si no puedes completar el análisis,
 informa del error y no solicites una PR parcial como si hubiera tenido éxito.
 ```
@@ -153,6 +182,8 @@ informa del error y no solicites una PR parcial como si hubiera tenido éxito.
 Si el repositorio central es público y la política permite usarlo sin credencial, se puede quitar la línea `github-token`. Si es privado, mantener la autenticación explícita. Para usar una GitHub App en vez de un token, consultar la sintaxis `skills[].github-app` en la [referencia de `skills:`](https://github.github.com/gh-aw/reference/frontmatter/#frontmatter-skills-skills).
 
 `allowed-files` limita los archivos que el safe output puede incluir en la PR; no garantiza que estén completos ni que el análisis o el contenido sean correctos. Las instrucciones de no publicar resultados parciales tampoco son una validación determinista: revisar la PR y el estado de la ejecución. `python3:*` permite ejecutar Python con argumentos arbitrarios dentro del entorno del agente: revisar ese riesgo, el runner, la red y los scripts, y usar solo datos y entornos aprobados. No dar al agente acceso indiscriminado a secretos o redes.
+
+`pre-agent-steps` crea el directorio y configura la identidad Git local antes de iniciar el agente. `post-steps` elimina el scan después de la ejecución del agente, incluso si falla; el agente debe excluirlo del commit. Estos pasos se ejecutan en el runner, fuera del sandbox del agente: revisar su código y utilizar ramas de confianza. No se concede `rm` al agente. `create-pull-request` habilita los comandos Git necesarios para preparar el commit; la publicación sigue gestionada por safe outputs.
 
 La activación instala el skill, pero eso **no demuestra que el agente lo haya utilizado**. Revisar los logs y, cuando esté disponible, la evidencia `agbom.skills` / `loadStatus` de la ejecución. Si no se carga o falla el scan, investigar antes de confiar en los documentos.
 
@@ -178,9 +209,19 @@ Revisar tanto `.github/workflows/generate-codebase-knowledge.md` como el `.lock.
 
 Si la ejecución falla, revisar la pestaña Actions: acceso al SHA y al repositorio central, secret autorizado, disponibilidad del motor, políticas de creación de PR, herramientas del runner y logs. No compensar un fallo concediendo permisos de escritura innecesarios.
 
+### 4.5 Incidencia de la primera ejecución
+
+El skill se cargó y ejecutó el scan, pero el agente no pudo crear `docs/codebase/`: `mkdir` no estaba permitido y la herramienta de creación de archivos requería que el directorio padre existiera. El agente notificó `report_incomplete` y no se creó una PR, aunque el job `agent` apareciera como satisfactorio.
+
+La primera corrección creó el directorio mediante `pre-agent-steps`. En la segunda ejecución, el agente generó los documentos, pero se denegaron la limpieza del scan y el comando de commit; informó `report_incomplete` y no se creó PR. La versión anterior intentaba autorizar el comando exacto de limpieza, pero no funcionó.
+
+El ejemplo ahora traslada la limpieza a `post-steps`, configura la identidad Git antes del agente e indica que ejecute los comandos Git por separado. Una tercera ejecución generó los siete documentos y subió la rama, pero GitHub rechazó crear la PR por la configuración de Actions. Se creó una issue de revisión incluso con `fallback-as-issue: false`, y la PR se abrió manualmente. Revisar la PR antes de aprobarla; no ampliar la allowlist a todos los comandos de shell.
+
+Si una ejecución posterior falla, revisar su motivo concreto en los logs: `report_incomplete` indica una tarea incompleta, pero puede deberse a otra causa.
+
 ## 5. Extender a los otros cuatro
 
-Repetir la sección 3 y la sección 4 en `customer-profile`, `account-service`, `risk-screening` y `notification-service`. Cada repositorio mantiene su workflow y su `.lock.yml`, y cada ejecución produce como máximo una PR **en ese mismo repositorio**. Las ejecuciones son independientes: el fallo de uno no impide lanzar otro, aunque compartan cuotas, runners, credenciales o límites de la organización.
+En `customer-profile`, `account-service`, `risk-screening` y `notification-service`, revisar los workflows publicados y sus `.lock.yml`, configurar los permisos de la sección 3 y ejecutar la validación de la sección 4. Cada ejecución solicita como máximo una PR **en ese mismo repositorio**. Las ejecuciones son independientes: el fallo de uno no impide lanzar otro, aunque compartan cuotas, runners, credenciales o límites de la organización.
 
 La definición puede copiarse inicialmente entre repositorios, revisando cada PR. Más adelante se puede mantener un workflow compartido y distribuirlo con `gh aw add` o imports; eso requiere instalar o actualizar los archivos necesarios en los consumidores, fijar versiones y revisar permisos. Compartir la definición no propaga cambios automáticamente.
 
