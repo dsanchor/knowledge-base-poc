@@ -1,0 +1,266 @@
+import contextlib
+import io
+import json
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import deploy
+
+
+class KnowledgeObjectTests(unittest.TestCase):
+    def setUp(self):
+        self.storage_id = "/subscriptions/test/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/test"
+        self.objects = {"knowledgesources": {}, "knowledgebases": {}}
+        self.puts = []
+
+    def rest(self, method, endpoint, path, body=None, create_only=False):
+        collection = path.split("(")[0]
+        if method == "put":
+            self.assertTrue(create_only)
+            self.puts.append(body["name"])
+            self.objects[collection][body["name"]] = body
+            return body
+        if "(" in path:
+            name = path.split("'")[1]
+            return self.objects[collection][name]
+        return {"value": list(self.objects[collection].values())}
+
+    def test_create_and_repeat_without_overwriting(self):
+        with patch.object(deploy, "rest", side_effect=self.rest):
+            for _ in range(2):
+                deploy.ensure_source("https://search", self.storage_id)
+                deploy.ensure_base("https://search")
+        self.assertEqual(self.puts, ["ks-github", "kb-brain"])
+        source = self.objects["knowledgesources"]["ks-github"]["azureBlobParameters"]
+        self.assertEqual(source["connectionString"], f"ResourceId={self.storage_id}")
+        self.assertEqual(source["ingestionParameters"]["ingestionSchedule"]["interval"], "PT1H")
+
+    def test_existing_source_with_different_storage_fails(self):
+        source = deploy.source_definition("/subscriptions/other")
+        self.objects["knowledgesources"][deploy.SOURCE_NAME] = source
+        with patch.object(deploy, "rest", side_effect=self.rest):
+            with self.assertRaisesRegex(deploy.DeploymentError, "otra cuenta"):
+                deploy.ensure_source("https://search", self.storage_id)
+        self.assertEqual(self.puts, [])
+
+    def test_existing_base_with_extra_source_fails(self):
+        base = deploy.base_definition()
+        base["knowledgeSources"].append({"name": "another-source"})
+        self.objects["knowledgebases"][deploy.BASE_NAME] = base
+        with patch.object(deploy, "rest", side_effect=self.rest):
+            with self.assertRaisesRegex(deploy.DeploymentError, "configuración diferente"):
+                deploy.ensure_base("https://search")
+        self.assertEqual(self.puts, [])
+
+    def test_redacted_source_emits_warning(self):
+        source = deploy.source_definition(self.storage_id)
+        source["azureBlobParameters"]["connectionString"] = "<REDACTED>"
+        self.objects["knowledgesources"][deploy.SOURCE_NAME] = source
+        stderr = io.StringIO()
+        with patch.object(deploy, "rest", side_effect=self.rest), contextlib.redirect_stderr(stderr):
+            deploy.ensure_source("https://search", self.storage_id)
+        self.assertIn("Search oculta la conexión", stderr.getvalue())
+
+
+class PublisherIdentityTests(unittest.TestCase):
+    def test_owner_is_parsed_from_github_https_and_ssh_remotes(self):
+        self.assertEqual(
+            deploy.github_owner_from_remote("https://github.com/example/knowledge-base-poc.git"),
+            "example",
+        )
+        self.assertEqual(
+            deploy.github_owner_from_remote("git@github.com:example/knowledge-base-poc.git"),
+            "example",
+        )
+        with self.assertRaisesRegex(deploy.DeploymentError, "GitHub"):
+            deploy.github_owner_from_remote("https://example.com/knowledge-base-poc.git")
+
+    def test_application_is_created_without_a_client_secret(self):
+        with patch.object(deploy, "az", side_effect=[
+            [],
+            {"id": "app-object-id", "appId": "client-id", "displayName": "publisher"},
+        ]) as az:
+            self.assertEqual(
+                deploy.ensure_publisher_application("publisher"),
+                ("app-object-id", "client-id"),
+            )
+        self.assertEqual(az.call_count, 2)
+        self.assertFalse(any("password" in arg.lower() or "secret" in arg.lower()
+                             for call in az.call_args_list for arg in call.args))
+
+    def test_flexible_federation_is_created_for_owner_and_main(self):
+        with patch.object(deploy, "az", side_effect=[{"value": []}, {}]) as az:
+            deploy.ensure_github_federation("app-object-id", "example", 123456)
+        credential = json.loads(az.call_args.args[-1])
+        self.assertEqual(credential["issuer"], "https://token.actions.githubusercontent.com")
+        self.assertEqual(credential["audiences"], ["api://AzureADTokenExchange"])
+        self.assertNotIn("subject", credential)
+        self.assertEqual(credential["claimsMatchingExpression"], {
+            "value": "claims['sub'] matches 'repo:example*:ref:refs/heads/main' "
+                     "and claims['repository_owner_id'] eq '123456'",
+            "languageVersion": 1,
+        })
+        self.assertEqual(az.call_args.args[:3], ("rest", "--method", "post"))
+
+    def test_existing_matching_federation_is_not_overwritten(self):
+        existing = {
+            "name": deploy.GITHUB_FEDERATION_NAME,
+            "issuer": deploy.GITHUB_OIDC_ISSUER,
+            "subject": None,
+            "audiences": [deploy.GITHUB_OIDC_AUDIENCE],
+            "claimsMatchingExpression": {
+                "value": "claims['sub'] matches 'repo:example*:ref:refs/heads/main' "
+                         "and claims['repository_owner_id'] eq '123456'",
+                "languageVersion": 1,
+            },
+        }
+        with patch.object(deploy, "az", return_value={"value": [existing]}) as az:
+            deploy.ensure_github_federation("app-object-id", "example", 123456)
+        az.assert_called_once()
+
+    def test_existing_federation_with_different_owner_fails(self):
+        existing = {
+            "name": deploy.GITHUB_FEDERATION_NAME,
+            "issuer": deploy.GITHUB_OIDC_ISSUER,
+            "audiences": [deploy.GITHUB_OIDC_AUDIENCE],
+            "claimsMatchingExpression": {
+                "value": "claims['sub'] matches 'repo:other*:ref:refs/heads/main' "
+                         "and claims['repository_owner_id'] eq '999'",
+                "languageVersion": 1,
+            },
+        }
+        with patch.object(deploy, "az", return_value={"value": [existing]}) as az:
+            with self.assertRaisesRegex(deploy.DeploymentError, "configuración diferente"):
+                deploy.ensure_github_federation("app-object-id", "example", 123456)
+        az.assert_called_once()
+
+    def test_github_owner_identity_is_resolved_and_validated(self):
+        result = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout='{"id":123456,"login":"Example"}', stderr=""
+        )
+        with patch.object(deploy.subprocess, "run", return_value=result) as run:
+            self.assertEqual(deploy.github_owner_identity("example"), ("Example", 123456))
+        self.assertEqual(run.call_args.args[0][:3], ["gh", "api", "users/example"])
+        with self.assertRaisesRegex(deploy.DeploymentError, "nombre válido"):
+            deploy.github_owner_identity("example' or true")
+
+    def test_existing_publisher_role_is_not_duplicated(self):
+        scope = "/subscriptions/test/resourceGroups/rg/storage/container"
+        assignment = {
+            "roleDefinitionName": deploy.PUBLISHER_ROLE,
+            "scope": scope,
+        }
+        with patch.object(deploy, "az", return_value=[assignment]) as az:
+            deploy.ensure_publisher_role("principal-id", scope)
+        az.assert_called_once()
+
+    def test_publisher_role_is_scoped_to_the_container(self):
+        scope = "/subscriptions/test/resourceGroups/rg/storage/container"
+        with patch.object(deploy, "az", return_value=[]) as az:
+            deploy.ensure_publisher_role("principal-id", scope)
+        self.assertEqual(
+            az.call_args.args,
+            (
+                "role", "assignment", "create",
+                "--assignee-object-id", "principal-id",
+                "--assignee-principal-type", "ServicePrincipal",
+                "--role", "Storage Blob Data Contributor",
+                "--scope", scope,
+            ),
+        )
+
+
+class AzureCallsTests(unittest.TestCase):
+    @patch.object(deploy.time, "sleep")
+    @patch.object(deploy, "az")
+    def test_retry_forbidden_but_not_bad_request(self, az, sleep):
+        az.side_effect = [deploy.DeploymentError("403 Forbidden"), {"value": []}]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(deploy.rest("get", "https://search", "knowledgesources"),
+                             {"value": []})
+        sleep.assert_called_once_with(10)
+        az.side_effect = deploy.DeploymentError("400 Bad Request")
+        with self.assertRaisesRegex(deploy.DeploymentError, "400"):
+            deploy.rest("get", "https://search", "knowledgesources")
+
+    @patch.object(deploy.time, "sleep")
+    @patch.object(deploy, "az")
+    def test_forbidden_retries_are_bounded(self, az, sleep):
+        az.side_effect = deploy.DeploymentError("403 Forbidden")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(deploy.DeploymentError, "403"):
+                deploy.rest("get", "https://search", "knowledgesources")
+        self.assertEqual(az.call_count, 13)
+        self.assertEqual(sleep.call_count, 12)
+
+    @patch.object(deploy, "az")
+    def test_service_principal_is_rejected_before_resource_creation(self, az):
+        az.return_value = {"user": {"type": "servicePrincipal"}}
+        with self.assertRaisesRegex(deploy.DeploymentError, "sesión interactiva"):
+            deploy.deploy("rg")
+        self.assertEqual(az.call_count, 1)
+
+    @patch.object(deploy, "ensure_base")
+    @patch.object(deploy, "ensure_source")
+    @patch.object(deploy, "az")
+    def test_new_group_uses_swedencentral(self, az, ensure_source, ensure_base):
+        outputs = {
+            "storageId": {"value": "/storage/id"},
+            "storageName": {"value": "storage"},
+            "containerName": {"value": deploy.CONTAINER_NAME},
+            "searchEndpoint": {"value": "https://search"},
+            "foundryName": {"value": "foundry"},
+            "projectName": {"value": "brain"},
+        }
+        az.side_effect = [
+            {"user": {"type": "user"}, "name": "sub", "id": "sub-id",
+             "tenantId": "tenant-id"},
+            "principal-id",
+            False,
+            {},
+            {"properties": {"outputs": outputs}},
+        ]
+        with patch.object(deploy, "github_owner", return_value="example"), \
+                patch.object(deploy, "github_owner_identity", return_value=("example", 123456)), \
+                patch.object(deploy, "ensure_github_publisher", return_value="client-id") \
+                as publisher, contextlib.redirect_stdout(io.StringIO()):
+            deploy.deploy("new-rg")
+        az.assert_any_call("group", "create", "--name", "new-rg",
+                           "--location", "swedencentral")
+        self.assertIn("location=swedencentral", az.call_args.args)
+        publisher.assert_called_once_with("new-rg", "/storage/id", "example", 123456)
+        ensure_source.assert_called_once_with("https://search", "/storage/id")
+        ensure_base.assert_called_once_with("https://search")
+
+    @patch.object(deploy, "ensure_base")
+    @patch.object(deploy, "ensure_source")
+    @patch.object(deploy, "az")
+    def test_existing_group_uses_its_location(self, az, ensure_source, ensure_base):
+        outputs = {
+            name: {"value": value}
+            for name, value in {
+                "storageId": "/storage/id", "storageName": "storage",
+                "containerName": deploy.CONTAINER_NAME, "searchEndpoint": "https://search",
+                "foundryName": "foundry", "projectName": "brain",
+            }.items()
+        }
+        az.side_effect = [
+            {"user": {"type": "user"}, "name": "sub", "id": "sub-id",
+             "tenantId": "tenant-id"},
+            "principal-id",
+            True,
+            "westeurope",
+            {"properties": {"outputs": outputs}},
+        ]
+        with patch.object(deploy, "github_owner", return_value="example"), \
+                patch.object(deploy, "github_owner_identity", return_value=("example", 123456)), \
+                patch.object(deploy, "ensure_github_publisher", return_value="client-id"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.deploy("existing-rg")
+        self.assertIn("location=westeurope", az.call_args.args)
+        self.assertFalse(any(call.args[:2] == ("group", "create") for call in az.call_args_list))
+
+
+if __name__ == "__main__":
+    unittest.main()
