@@ -1,0 +1,201 @@
+# Distribuir el skill y generar documentación en cada repositorio
+
+## Objetivo y estado
+
+El repositorio central mantiene una única copia del [skill](../skills/acquire-codebase-knowledge/SKILL.md). Cada uno de los cinco repositorios consumidores tiene su propio Agentic Workflow, que analiza **solo ese repositorio** y propone sus documentos mediante una PR en él.
+
+```text
+                  knowledge-base-poc
+                skill + versión aprobada
+                    │     │     │
+          lectura del skill en cada ejecución
+                    │     │     │
+     customer-profile     │     payment-orchestrator
+       workflow propio    │        workflow propio
+       └─ PR propia       │        └─ PR propia
+                   ... otros servicios ...
+```
+
+**Estado:** guía y ejemplo propuestos; aún no se han creado workflows en los consumidores, configurado credenciales, instalado el skill para el usuario ni generado documentos. La plantilla se ha validado con `gh aw` v1.4.8 en un repositorio temporal, sustituyendo la referencia privada por una referencia pública fijada a un SHA. Esa comprobación no ejecuta el workflow ni prueba las credenciales o los permisos de la PoC.
+
+La documentación generada permanece en cada repositorio. El repositorio central **no recibe una copia automáticamente**, ni se ingiere nada en Foundry IQ. Esa agregación es una fase posterior.
+
+No incorporar nombres de organizaciones cliente, datos de clientes ni referencias a proyectos reales o potenciales en los repositorios o en sus documentos generados. Revisar también las PRs y sus descripciones.
+
+## 1. Publicar una versión del skill central
+
+1. Revisar el skill completo, en particular `scripts/scan.py`, sus referencias, plantillas y licencia.
+2. Revisar los cambios locales de `knowledge-base-poc` y publicarlos en su rama principal siguiendo el proceso de PR habitual.
+3. Anotar:
+   - `OWNER`: organización o usuario propietario del repositorio en GitHub.
+   - `SHA_CENTRAL`: SHA completo de 40 caracteres de un **commit publicado de `knowledge-base-poc`** que incluya el skill revisado.
+
+Para obtener el SHA una vez situada la copia local en ese commit:
+
+```bash
+git rev-parse HEAD
+```
+
+Comprobar que ese commit también existe en el remoto y es accesible para las identidades que consumirán el skill. **No usar como `SHA_CENTRAL` el commit de `github/awesome-copilot`** registrado como procedencia en el README: pertenece a otro repositorio.
+
+Al actualizar el skill, crear y aprobar una nueva versión en el repositorio central y cambiar explícitamente el SHA de los workflows consumidores mediante PRs. Mantener el SHA anterior mientras no se apruebe la actualización. Cambiar el repositorio central por sí solo no actualiza los workflows fijados a un SHA.
+
+## 2. Dos maneras de utilizar el skill
+
+| Uso | Cómo llega el skill | Alcance |
+|---|---|---|
+| Una persona en VS Code o Copilot CLI | Instalación local a nivel de usuario mediante `gh skill`, después de revisar el contenido | Disponible en ese entorno compatible para los repositorios que abra esa persona; no se instala en Actions ni en otras máquinas. |
+| Workflow de un repositorio | El campo `skills:` descarga la versión central durante la ejecución | Solo para esa ejecución; no copia ni hace commit del skill en el repositorio consumidor. |
+
+Para la prueba local, desde la raíz de `knowledge-base-poc`:
+
+```bash
+gh skill install . acquire-codebase-knowledge --from-local --agent github-copilot --scope user
+```
+
+Es una copia en el entorno de usuario; revisar la versión y actualizarla expresamente cuando cambie el skill central. No confundirla con la instalación del workflow. El comando requiere una versión de `gh` que incluya `gh skill`; consultar [instalación de skills](https://cli.github.com/manual/gh_skill_install).
+
+Como alternativa se puede copiar el skill a cada repositorio, pero se multiplican las copias y su mantenimiento. Para la automatización se recomienda probar primero `skills:` con el SHA central; [APM](https://github.github.com/gh-aw/reference/dependencies/) es otra opción si después se necesitan paquetes y dependencias más complejos.
+
+## 3. Preparar GitHub Actions y credenciales
+
+Hacerlo primero en `payment-orchestrator` y repetirlo en los otros cuatro solo cuando funcione:
+
+1. Confirmar que GitHub Actions y los Agentic Workflows están permitidos, que existe capacidad de runners y que las políticas del repositorio permiten crear PRs. La configuración de creación de PRs de Actions puede estar restringida a nivel de organización; consultar con su administrador antes de modificarla.
+2. Configurar el acceso al motor Copilot y su facturación. En repositorios de una organización elegible, el ejemplo usa `copilot-requests: write` con la facturación de la organización. En repositorios personales o si la política lo requiere, seguir la [autenticación de Copilot](https://github.github.com/gh-aw/reference/auth/) y configurar `COPILOT_GITHUB_TOKEN` según corresponda. No asumir que una licencia individual cubre el uso del workflow.
+3. Si `knowledge-base-poc` es privado, crear una credencial autorizada de **solo lectura del contenido del repositorio central** y guardarla como secret de Actions `KNOWLEDGE_BASE_READ_TOKEN` en el repositorio consumidor. Puede ser un token fine-grained de una cuenta aprobada, con acceso solo al repositorio central y permiso `Contents: read`, sujeto a políticas y autorización de la organización. El `GITHUB_TOKEN` del consumidor no debe suponerse autorizado para leer otro repositorio privado.
+4. Repetir la configuración del secret para cada consumidor o, si la política lo permite y están en la misma organización, usar un secret de organización limitado a esos cinco repositorios. No pegar el valor en el workflow, los documentos ni los logs. Para una solución más durable, evaluar una GitHub App instalada en el repositorio central, con lectura y rotación controlada.
+
+Las credenciales cumplen funciones distintas: la del motor autoriza inferencia; el secret anterior permite **leer el skill central**; los permisos del job de safe outputs permiten crear la rama y la PR **en el repositorio consumidor**. Los dos primeros no deben dar permisos de escritura al repositorio central.
+
+## 4. Crear el workflow independiente
+
+### 4.1 Inicializar el primer repositorio
+
+Desde la raíz de `payment-orchestrator`, y tras confirmar que es el repositorio correcto:
+
+```bash
+gh extension install github/gh-aw
+gh aw init
+```
+
+La extensión se instala una vez en el entorno local; `gh aw init` modifica archivos del repositorio actual, incluidos recursos de ayuda y configuración. Revisar sus cambios antes de incorporarlos. Si ya está instalada o inicializada, no repetir innecesariamente. Ver [CLI de gh-aw](https://github.github.com/gh-aw/setup/cli/).
+
+### 4.2 Añadir la definición
+
+Crear en el **repositorio consumidor** `.github/workflows/generate-codebase-knowledge.md` con el siguiente contenido. Sustituir `OWNER` y `SHA_CENTRAL` por los valores reales de la sección 1. El ejemplo supone que el repositorio central es privado y utiliza el secret indicado:
+
+```markdown
+---
+on:
+  workflow_dispatch:
+
+engine: copilot
+
+permissions:
+  contents: read
+  copilot-requests: write
+
+skills:
+  - skill: OWNER/knowledge-base-poc/skills/acquire-codebase-knowledge@SHA_CENTRAL
+    github-token: ${{ secrets.KNOWLEDGE_BASE_READ_TOKEN }}
+
+tools:
+  edit:
+  bash: ["python3:*", "git log:*", "git rev-parse:*", "git status:*", "ls", "cat", "rg:*"]
+
+safe-outputs:
+  report-failed-jobs: false
+  create-pull-request:
+    title-prefix: "[knowledge] "
+    draft: true
+    max: 1
+    if-no-changes: ignore
+    fallback-as-issue: false
+    max-patch-files: 7
+    allowed-files:
+      - docs/codebase/STACK.md
+      - docs/codebase/STRUCTURE.md
+      - docs/codebase/ARCHITECTURE.md
+      - docs/codebase/CONVENTIONS.md
+      - docs/codebase/INTEGRATIONS.md
+      - docs/codebase/TESTING.md
+      - docs/codebase/CONCERNS.md
+
+timeout-minutes: 30
+---
+
+# Generar conocimiento del repositorio
+
+Utiliza el skill acquire-codebase-knowledge instalado para esta ejecución.
+Trabaja exclusivamente sobre el repositorio y commit que se han descargado.
+Registra el SHA analizado mediante git rev-parse HEAD y lee el SHA del skill
+configurado en .github/workflows/generate-codebase-knowledge.md.
+
+Sigue el contrato completo del skill: inspecciona el código y la configuración,
+ejecuta su scan desde la raíz y mantén los siete documentos de docs/codebase/.
+Sustenta las afirmaciones con rutas concretas y, cuando sea posible, líneas.
+No infieras requisitos ni intención de negocio no confirmados.
+No incluyas nombres de organizaciones cliente, datos de clientes ni referencias
+a proyectos reales o potenciales. Describe solo el código y su dominio ficticio.
+
+Si falta información, márcala [TODO] o [ASK USER]; no esperes una respuesta
+interactiva ni inventes una. Incluye las preguntas pendientes en la PR.
+No incluyas el archivo temporal de scan, secretos, código ni otros archivos.
+
+Si los documentos cambian, solicita una única PR borrador mediante
+create_pull_request en este repositorio. Incluye el SHA de código analizado,
+el SHA del skill configurado, las evidencias y las limitaciones. No hagas merge.
+Si no hay cambios, finaliza sin crear PR. Si no puedes completar el análisis,
+informa del error y no solicites una PR parcial como si hubiera tenido éxito.
+```
+
+Si el repositorio central es público y la política permite usarlo sin credencial, se puede quitar la línea `github-token`. Si es privado, mantener la autenticación explícita. Para usar una GitHub App en vez de un token, consultar la sintaxis `skills[].github-app` en la [referencia de `skills:`](https://github.github.com/gh-aw/reference/frontmatter/#frontmatter-skills-skills).
+
+`allowed-files` limita los archivos que el safe output puede incluir en la PR; no garantiza que estén completos ni que el análisis o el contenido sean correctos. Las instrucciones de no publicar resultados parciales tampoco son una validación determinista: revisar la PR y el estado de la ejecución. `python3:*` permite ejecutar Python con argumentos arbitrarios dentro del entorno del agente: revisar ese riesgo, el runner, la red y los scripts, y usar solo datos y entornos aprobados. No dar al agente acceso indiscriminado a secretos o redes.
+
+La activación instala el skill, pero eso **no demuestra que el agente lo haya utilizado**. Revisar los logs y, cuando esté disponible, la evidencia `agbom.skills` / `loadStatus` de la ejecución. Si no se carga o falla el scan, investigar antes de confiar en los documentos.
+
+### 4.3 Compilar y publicar el workflow
+
+En la raíz del mismo repositorio consumidor:
+
+```bash
+gh aw compile generate-codebase-knowledge
+```
+
+Revisar tanto `.github/workflows/generate-codebase-knowledge.md` como el `.lock.yml` generado, la configuración creada por `gh aw init` y cualquier permiso adicional. El compilador puede advertir que `KNOWLEDGE_BASE_READ_TOKEN` es un secret restringido nuevo; revisar su uso, las acciones y la red, documentar la revisión en la PR y seguir el mecanismo de aprobación de la organización. No aprobar automáticamente todos los cambios. Proponer los archivos en una PR de configuración y fusionarla según las políticas del repositorio. No ejecutar el workflow desde cambios locales aún no publicados.
+
+`workflow_dispatch` necesita que el workflow compilado esté registrado en la rama predeterminada. Abrir **Actions → generate-codebase-knowledge → Run workflow**, seleccionar la rama deseada y ejecutarlo. La PR de documentación se dirigirá a la rama base que corresponda a la ejecución; para la primera prueba seleccionar la rama principal y comprobarla antes de fusionar.
+
+### 4.4 Validar la primera ejecución
+
+1. Confirmar en Actions que la descarga del skill y el motor han funcionado, y que se ha usado el commit central esperado.
+2. Confirmar que el agente ha utilizado el skill, ejecutado su scan y documentado el SHA del código analizado.
+3. Revisar que la PR sea del mismo repositorio, contenga únicamente los siete documentos permitidos y cite evidencias reales. Comprobar la ausencia de `.codebase-scan.txt`, secretos y artefactos generados.
+4. Revisar el contenido y resolver las preguntas con los responsables. Aprobar y fusionar manualmente solo si cumple los criterios de la PoC.
+5. Repetir sin cambios de código en una ejecución posterior: si no hay cambios de documentación, no debe abrir una PR vacía. Una diferencia genuina producida por el agente puede necesitar revisión; no asumir determinismo.
+
+Si la ejecución falla, revisar la pestaña Actions: acceso al SHA y al repositorio central, secret autorizado, disponibilidad del motor, políticas de creación de PR, herramientas del runner y logs. No compensar un fallo concediendo permisos de escritura innecesarios.
+
+## 5. Extender a los otros cuatro
+
+Repetir la sección 3 y la sección 4 en `customer-profile`, `account-service`, `risk-screening` y `notification-service`. Cada repositorio mantiene su workflow y su `.lock.yml`, y cada ejecución produce como máximo una PR **en ese mismo repositorio**. Las ejecuciones son independientes: el fallo de uno no impide lanzar otro, aunque compartan cuotas, runners, credenciales o límites de la organización.
+
+La definición puede copiarse inicialmente entre repositorios, revisando cada PR. Más adelante se puede mantener un workflow compartido y distribuirlo con `gh aw add` o imports; eso requiere instalar o actualizar los archivos necesarios en los consumidores, fijar versiones y revisar permisos. Compartir la definición no propaga cambios automáticamente.
+
+## 6. ¿Cada push?
+
+**No al principio.** Tras validar la ejecución manual en los cinco:
+
+- Evaluar un trigger en cambios relevantes de la rama principal, excluyendo documentación generada y otros cambios que no afecten al conocimiento. Evitar el bucle cuando se fusione una PR de documentación.
+- Agrupar cambios y limitar concurrencia, frecuencia y presupuesto; reconciliar ejecuciones fallidas o eventos perdidos.
+- Medir duración, inferencia, uso de runners, PRs y tiempo de revisión. Una ejecución agrupada o programada puede ser más apropiada que una por push.
+
+El skill original realiza un análisis completo y genera siete documentos; un proceso verdaderamente incremental requiere diseñarse y validarse aparte.
+
+## Referencias
+
+- [Frontmatter: `skills:`](https://github.github.com/gh-aw/reference/frontmatter/#frontmatter-skills-skills), [herramientas](https://github.github.com/gh-aw/reference/tools/) y [safe outputs para PR](https://github.github.com/gh-aw/reference/safe-outputs-pull-requests/).
+- [Crear un Agentic Workflow](https://github.github.com/gh-aw/setup/creating-workflows/), [autenticación](https://github.github.com/gh-aw/reference/auth/) y [triggers](https://github.github.com/gh-aw/reference/triggers/).
+- [Agent skills](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) y [dependencias APM](https://github.github.com/gh-aw/reference/dependencies/).
