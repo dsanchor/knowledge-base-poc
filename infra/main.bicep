@@ -80,16 +80,16 @@ resource foundry 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
 
 resource modelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = {
   parent: foundry
-  name: 'gpt-6.1-sol'
+  name: 'gpt-5.6-sol'
   sku: {
     name: 'GlobalStandard'
-    capacity: 1000
+    capacity: 425
   }
   properties: {
     model: {
       format: 'OpenAI'
-      name: 'gpt-6.1-sol'
-      version: '2026-09-29'
+      name: 'gpt-5.6-sol'
+      version: '2026-07-09'
     }
   }
 }

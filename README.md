@@ -51,7 +51,7 @@ El skill trabaja con siete documentos en `docs/codebase/`:
 
 El workflow de publicación copia únicamente los cinco documentos permitidos al contenedor compartido, con la ruta `<propietario>/<repositorio>/<archivo>.md`. Añade a la copia publicada la identidad y URL del repositorio, la rama de publicación y la ruta del documento, sin modificar los archivos originales. Cada repositorio mantiene su propia documentación y su propio prefijo.
 
-El segundo skill propone `docs/graph/RELATIONSHIPS.md` con entidades, relaciones dirigidas, evidencias, SHA de código analizado y cuestiones pendientes. El workflow actualizado permite incluirlo junto con los siete documentos anteriores en una única PR. La identidad y el destino externos pueden quedar sin resolver: no se inventan relaciones entre componentes.
+El segundo skill propone `docs/graph/RELATIONSHIPS.md` con relaciones dirigidas respaldadas, entidades, evidencias y SHA de código analizado. Su contrato 2.0 deja las cuestiones pendientes fuera del documento ingerido y las comunica en el resumen de la PR. No se inventan identidades ni relaciones entre componentes. Los cinco workflows fijan el nuevo SHA e incluyen instrucciones compatibles; los documentos existentes aún deben regenerarse y revisarse.
 
 El workflow de publicación copia ese archivo a la cuenta independiente de grafo, en `graph-knowledge/github/<propietario>/<repositorio>/RELATIONSHIPS.md`. La fuente `ks-graph` y la base de prueba `kb-brain-graph` están creadas en Azure; en la primera sincronización el contenedor estaba vacío. Los adaptadores de otras fuentes son propuestas. Generar el Markdown no demuestra que la extracción haya funcionado.
 
@@ -68,9 +68,9 @@ La infraestructura prepara los recursos de conocimiento y el toolbox. El agente,
 #### 1. Crear el agente y seleccionar el harness
 
 1. Abrir [Microsoft Foundry](https://ai.azure.com/nextgen), activar la experiencia **New Foundry** y seleccionar el proyecto `brain`.
-2. Comprobar que hay un modelo desplegado compatible con el Copilot harness, razonamiento y llamadas a herramientas. La infraestructura define `gpt-6.1-sol` con SKU Global y 1.000.000 TPM, sujeto a cuota y disponibilidad; confirma su compatibilidad con el agente antes de seleccionarlo. Consulta la [guía de infraestructura](infra/README.md).
+2. Comprobar que hay un modelo desplegado compatible con el Copilot harness, razonamiento y llamadas a herramientas. La infraestructura define `gpt-5.6-sol` con SKU Global y 425.000 TPM, sujeto a cuota y disponibilidad; confirma su compatibilidad con el agente antes de seleccionarlo. Consulta la [guía de infraestructura](infra/README.md).
 3. En **Build an agent**, seleccionar **Create an agent**, indicar un nombre, mantener el modo **Text** y seleccionar **Use the Microsoft Copilot harness**. Crear el agente.
-4. En el selector de modelo del agente, seleccionar el despliegue **`gpt-6.1-sol`** y copiar el contenido de [`agent/instructions.md`](agent/instructions.md) en las instrucciones. Si el despliegue no aparece, comprobar su disponibilidad y compatibilidad con el Copilot harness en el proyecto.
+4. En el selector de modelo del agente, seleccionar un despliegue compatible y copiar el contenido de [`agent/instructions.md`](agent/instructions.md) en las instrucciones. Para usar **`gpt-5.6-sol`**, comprobar primero que aparece y es compatible con el Copilot harness en el proyecto.
 
 El harness se selecciona al crear el agente; durante la preview inicial no se puede cambiar en un agente existente. Consultar [Copilot harness en Foundry](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness).
 
@@ -154,7 +154,7 @@ Para obtener el SHA una vez situada la copia local en ese commit:
 git rev-parse HEAD
 ```
 
-Comprobar que cada commit existe en el remoto y es accesible para las identidades que consumirán los skills. **No usar como SHA el commit de `github/awesome-copilot`** registrado como procedencia: pertenece a otro repositorio. Los cinco workflows locales de la PoC fijan `SHA_CODEBASE` a `0205208ddd355a41ddf4936838748f74047f08fa` y `SHA_GRAFO` a `006318fa22ded6e9c3336798c18ad1399cc4c3f7`.
+Comprobar que cada commit existe en el remoto y es accesible para las identidades que consumirán los skills. **No usar como SHA el commit de `github/awesome-copilot`** registrado como procedencia: pertenece a otro repositorio. Los cinco workflows de la PoC fijan `SHA_CODEBASE` a `0205208ddd355a41ddf4936838748f74047f08fa` y `SHA_GRAFO` a `e58e77026e92f706a7aa1ea811523e7db49b1619`.
 
 Al actualizar un skill, crear y aprobar una nueva versión en el repositorio central y cambiar explícitamente su SHA en los workflows consumidores mediante PRs. Mantener el SHA anterior mientras no se apruebe la actualización. Cambiar el repositorio central por sí solo no actualiza los workflows fijados a un SHA.
 
@@ -280,12 +280,14 @@ Sigue el skill: inspecciona el código y la configuración, ejecuta su scan desd
 la raíz y mantén los siete documentos de docs/codebase/. La limpieza del scan
 es la única excepción: la realiza el paso post-steps después de tu ejecución.
 Usa map-repository-relationships para generar docs/graph/RELATIONSHIPS.md,
-conforme a su contrato y con evidencias del código analizado. Distingue
-relaciones respaldadas, pendientes de revisión y cuestiones sin resolver.
+conforme a su contrato y con evidencias del código analizado. Incluye solo
+relaciones respaldadas; comunica las cuestiones sin resolver en la PR, no
+en el documento del grafo.
 Sustenta las afirmaciones con rutas concretas y, cuando sea posible, líneas.
 No infieras requisitos ni intención de negocio no confirmados.
 
-Si falta información, márcala [TODO] o [ASK USER]; no esperes una respuesta
+Si falta información, márcala [TODO] o [ASK USER] en los documentos de
+codebase o en la PR, no en RELATIONSHIPS.md; no esperes una respuesta
 interactiva ni inventes una. Incluye las preguntas pendientes en la PR.
 No incluyas el archivo temporal de scan, secretos, código ni otros archivos.
 No intentes borrar el scan: lo limpiará el workflow después de tu ejecución.

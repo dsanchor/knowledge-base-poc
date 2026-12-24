@@ -374,12 +374,19 @@ def graph_base_definition(model_endpoint):
     return {
         "name": GRAPH_BASE_NAME,
         "knowledgeSources": [{"name": SOURCE_NAME}, {"name": GRAPH_SOURCE_NAME}],
-        "models": [graph_model(model_endpoint, "gpt-6.1-sol")],
-        "retrievalReasoningEffort": {"kind": "low"},
+        "models": [graph_model(model_endpoint, "gpt-5.6-sol")],
+        "retrievalReasoningEffort": {"kind": "medium"},
         "outputMode": "extractiveData",
         "retrievalInstructions": (
-            "Use graph_search for entity relationship questions, and use document "
-            "search for supporting technical context. Distinguish evidence from inference."
+            "For questions about entities and their relationships, use graph_search.\n"
+            "Use document search to clarify technical context and identify possible\n"
+            "alternative names or identifiers.\n\n"
+            "If the initial graph search returns insufficient results, use relevant\n"
+            "document evidence to refine the names or identifiers and, when possible,\n"
+            "search the graph again.\n\n"
+            "Do not assume that similar names identify the same entity. Distinguish\n"
+            "relationships returned by the graph from conclusions inferred from documents.\n"
+            "If evidence is insufficient or conflicting, state the limitation."
         ),
     }
 
@@ -423,7 +430,7 @@ def ensure_graph_object(endpoint, collection, expected):
 
 
 def ensure_graph_models(resource_group, foundry_name):
-    for name in ("gpt-5", "text-embedding-3-large", "gpt-6.1-sol"):
+    for name in ("gpt-5", "text-embedding-3-large", "gpt-5.6-sol"):
         deployment = az("cognitiveservices", "account", "deployment", "show",
                         "--resource-group", resource_group, "--name", foundry_name,
                         "--deployment-name", name)

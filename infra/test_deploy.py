@@ -78,6 +78,38 @@ class KnowledgeObjectTests(unittest.TestCase):
                 )
         self.assertEqual(self.puts, ["ks-graph", "kb-brain-graph"])
 
+    def test_graph_base_uses_retrieval_model_and_medium_effort(self):
+        base = deploy.graph_base_definition("https://models")
+        model = base["models"][0]["azureOpenAIParameters"]
+        self.assertEqual(model["deploymentId"], "gpt-5.6-sol")
+        self.assertEqual(model["modelName"], "gpt-5.6-sol")
+        self.assertEqual(base["retrievalReasoningEffort"], {"kind": "medium"})
+        self.assertEqual(
+            base["retrievalInstructions"],
+            "For questions about entities and their relationships, use graph_search.\n"
+            "Use document search to clarify technical context and identify possible\n"
+            "alternative names or identifiers.\n\n"
+            "If the initial graph search returns insufficient results, use relevant\n"
+            "document evidence to refine the names or identifiers and, when possible,\n"
+            "search the graph again.\n\n"
+            "Do not assume that similar names identify the same entity. Distinguish\n"
+            "relationships returned by the graph from conclusions inferred from documents.\n"
+            "If evidence is insufficient or conflicting, state the limitation.",
+        )
+
+        with patch.object(deploy, "az") as az:
+            az.side_effect = lambda *args: {
+                "properties": {
+                    "model": {"name": args[-1]},
+                    "provisioningState": "Succeeded",
+                }
+            }
+            deploy.ensure_graph_models("rg", "foundry")
+        self.assertEqual(
+            [call.args[-1] for call in az.call_args_list],
+            ["gpt-5", "text-embedding-3-large", "gpt-5.6-sol"],
+        )
+
     def test_graph_ontology_and_model_changes_are_not_overwritten(self):
         source = deploy.graph_source_definition(self.storage_id, "https://models")
         actual = deploy.graph_source_definition(self.storage_id, "https://models")
@@ -87,6 +119,14 @@ class KnowledgeObjectTests(unittest.TestCase):
         actual = deploy.graph_base_definition("https://models")
         actual["models"][0]["azureOpenAIParameters"]["deploymentId"] = "other"
         with self.assertRaisesRegex(deploy.DeploymentError, "deploymentId"):
+            deploy.verify_graph_object(actual, deploy.graph_base_definition("https://models"))
+        actual = deploy.graph_base_definition("https://models")
+        actual["retrievalReasoningEffort"]["kind"] = "low"
+        with self.assertRaisesRegex(deploy.DeploymentError, "retrievalReasoningEffort.kind"):
+            deploy.verify_graph_object(actual, deploy.graph_base_definition("https://models"))
+        actual = deploy.graph_base_definition("https://models")
+        actual["retrievalInstructions"] = "Different instructions"
+        with self.assertRaisesRegex(deploy.DeploymentError, "retrievalInstructions"):
             deploy.verify_graph_object(actual, deploy.graph_base_definition("https://models"))
 
 
