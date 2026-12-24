@@ -12,9 +12,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 API_VERSION = "2026-10-01"
+GRAPH_API_VERSION = "2026-11-01-preview"
 SOURCE_NAME = "ks-github"
 BASE_NAME = "kb-brain"
 CONTAINER_NAME = "github-knowledge"
+GRAPH_SOURCE_NAME = "ks-graph"
+GRAPH_BASE_NAME = "kb-brain-graph"
+GRAPH_CONTAINER_NAME = "graph-knowledge"
 SEARCH_RESOURCE = "https://search.azure.com"
 PUBLISHER_APP_PREFIX = "brain-github-publisher"
 PUBLISHER_ROLE = "Storage Blob Data Contributor"
@@ -211,7 +215,7 @@ def ensure_publisher_role(service_principal_id, container_scope):
     )
 
 
-def ensure_github_publisher(resource_group, storage_id, owner, owner_id):
+def ensure_github_publisher(resource_group, storage_id, owner, owner_id, graph_storage_id=None):
     storage_name = storage_id.rsplit("/", 1)[-1]
     app_object_id, app_id = ensure_publisher_application(
         f"{PUBLISHER_APP_PREFIX}-{storage_name}"
@@ -220,13 +224,16 @@ def ensure_github_publisher(resource_group, storage_id, owner, owner_id):
     ensure_github_federation(app_object_id, owner, owner_id)
     container_scope = f"{storage_id}/blobServices/default/containers/{CONTAINER_NAME}"
     ensure_publisher_role(service_principal_id, container_scope)
+    if graph_storage_id:
+        graph_scope = f"{graph_storage_id}/blobServices/default/containers/{GRAPH_CONTAINER_NAME}"
+        ensure_publisher_role(service_principal_id, graph_scope)
     return app_id
 
 
-def rest(method, endpoint, path, body=None, create_only=False):
+def rest(method, endpoint, path, body=None, create_only=False, api_version=API_VERSION):
     args = [
         "rest", "--method", method, "--resource", SEARCH_RESOURCE,
-        "--url", f"{endpoint}/{path}?api-version={API_VERSION}",
+        "--url", f"{endpoint}/{path}?api-version={api_version}",
     ]
     if body is not None:
         args += ["--body", json.dumps(body), "--headers", "Content-Type=application/json",
@@ -315,6 +322,116 @@ def ensure_base(endpoint):
                               "revísala antes de continuar.")
 
 
+def graph_model(endpoint, deployment):
+    return {
+        "kind": "azureOpenAI",
+        "azureOpenAIParameters": {
+            "resourceUri": endpoint,
+            "deploymentId": deployment,
+            "modelName": deployment,
+        },
+    }
+
+
+def graph_source_definition(storage_id, model_endpoint):
+    ontology = json.loads(Path(__file__).with_name("graph-ontology.json").read_text(
+        encoding="utf-8"
+    ))
+    return {
+        "name": GRAPH_SOURCE_NAME,
+        "kind": "azureBlob",
+        "description": "Source-independent, evidence-backed system relationships.",
+        "resultsProcessing": "none",
+        "azureBlobParameters": {
+            "connectionString": f"ResourceId={storage_id}",
+            "containerName": GRAPH_CONTAINER_NAME,
+            "isADLSGen2": False,
+            "ingestionParameters": {
+                "contentExtractionMode": "minimal",
+                "disableImageVerbalization": True,
+                "ingestionSchedule": {"interval": "PT1H"},
+                "chatCompletionModel": graph_model(model_endpoint, "gpt-5"),
+                "embeddingModel": graph_model(model_endpoint, "text-embedding-3-large"),
+                "cache": {
+                    "storageConnectionString": f"ResourceId={storage_id}",
+                    "enableReprocessing": True,
+                },
+            },
+            "graphExtraction": {
+                "graphName": "system-relationships",
+                "pageDegreeOfParallelism": 2,
+                "ontology": {
+                    "kind": "inline",
+                    "name": "system-relationships-v1",
+                    "value": json.dumps(ontology, ensure_ascii=False, separators=(",", ":")),
+                },
+            },
+        },
+    }
+
+
+def graph_base_definition(model_endpoint):
+    return {
+        "name": GRAPH_BASE_NAME,
+        "knowledgeSources": [{"name": SOURCE_NAME}, {"name": GRAPH_SOURCE_NAME}],
+        "models": [graph_model(model_endpoint, "gpt-6.1-sol")],
+        "retrievalReasoningEffort": {"kind": "low"},
+        "outputMode": "extractiveData",
+        "retrievalInstructions": (
+            "Use graph_search for entity relationship questions, and use document "
+            "search for supporting technical context. Distinguish evidence from inference."
+        ),
+    }
+
+
+def verify_graph_object(actual, expected, path=""):
+    if isinstance(expected, dict):
+        if not isinstance(actual, dict):
+            raise DeploymentError(f"Configuración diferente en {path}; revísala antes de continuar.")
+        for key, value in expected.items():
+            verify_graph_object(actual.get(key), value, f"{path}.{key}" if path else key)
+    elif isinstance(expected, list):
+        if not isinstance(actual, list) or len(actual) != len(expected):
+            raise DeploymentError(f"Configuración diferente en {path}; revísala antes de continuar.")
+        for index, value in enumerate(expected):
+            verify_graph_object(actual[index], value, f"{path}[{index}]")
+    elif path.endswith(("connectionString", "storageConnectionString")):
+        if not isinstance(actual, str) or "REDACTED" in actual.upper():
+            print(f"Aviso: Search oculta {path}; comprueba la cuenta manualmente.", file=sys.stderr)
+        elif actual.rstrip(";").lower() != expected.rstrip(";").lower():
+            raise DeploymentError(f"Configuración diferente en {path}; revísala antes de continuar.")
+    elif path.endswith("ontology.value"):
+        try:
+            matches = json.loads(actual) == json.loads(expected)
+        except (ValueError, TypeError):
+            matches = False
+        if not matches:
+            raise DeploymentError(f"Configuración diferente en {path}; revísala antes de continuar.")
+    elif actual != expected:
+        raise DeploymentError(f"Configuración diferente en {path}; revísala antes de continuar.")
+
+
+def ensure_graph_object(endpoint, collection, expected):
+    options = {"api_version": GRAPH_API_VERSION}
+    name = expected["name"]
+    objects = rest("get", endpoint, collection, **options)["value"]
+    path = f"{collection}('{name}')"
+    if not any(item["name"] == name for item in objects):
+        rest("put", endpoint, path, expected, create_only=True, **options)
+    actual = rest("get", endpoint, path, **options)
+    verify_graph_object(actual, expected)
+
+
+def ensure_graph_models(resource_group, foundry_name):
+    for name in ("gpt-5", "text-embedding-3-large", "gpt-6.1-sol"):
+        deployment = az("cognitiveservices", "account", "deployment", "show",
+                        "--resource-group", resource_group, "--name", foundry_name,
+                        "--deployment-name", name)
+        if (deployment.get("properties", {}).get("model", {}).get("name") != name
+                or deployment.get("properties", {}).get("provisioningState") != "Succeeded"):
+            raise DeploymentError(f"El despliegue de modelo {name} no está listo o no coincide.")
+
+
 def connection_properties(name, endpoint_args):
     connection = azd("ai", "connection", "show", name, *endpoint_args)
     connection_id = connection.get("id")
@@ -385,12 +502,17 @@ def ensure_github_toolbox(resource_group, foundry_name, project_name):
     if not toolbox_matches(toolbox, expected_tools):
         previous_tools = copy.deepcopy(expected_tools)
         next(tool for tool in previous_tools if tool.get("type") == "mcp")[
+            "require_approval"
+        ] = "always"
+        previous_tools_with_invalid = copy.deepcopy(previous_tools)
+        next(tool for tool in previous_tools_with_invalid if tool.get("type") == "mcp")[
             "allowed_tools"
         ].insert(0, "get_repository_tree")
         previous_versions = [
             previous_tools,
-            [tool for tool in previous_tools if tool.get("type") != "toolbox_search_preview"],
-            [tool for tool in expected_tools if tool.get("type") != "toolbox_search_preview"],
+            previous_tools_with_invalid,
+            [{"type": "toolbox_search_preview"}, *previous_tools],
+            [{"type": "toolbox_search_preview"}, *previous_tools_with_invalid],
         ]
         if not any(toolbox_matches(toolbox, tools) for tools in previous_versions):
             raise DeploymentError(
@@ -491,16 +613,27 @@ def deploy(resource_group):
     outputs = result["properties"]["outputs"]
     endpoint = outputs["searchEndpoint"]["value"]
     storage_id = outputs["storageId"]["value"]
-    publisher_client_id = ensure_github_publisher(resource_group, storage_id, owner, owner_id)
+    graph_storage_id = outputs["graphStorageId"]["value"]
+    publisher_client_id = ensure_github_publisher(
+        resource_group, storage_id, owner, owner_id, graph_storage_id
+    )
     ensure_source(endpoint, storage_id)
     ensure_base(endpoint)
+    foundry_name = outputs["foundryName"]["value"]
+    ensure_graph_models(resource_group, foundry_name)
+    model_endpoint = f"https://{foundry_name}.openai.azure.com"
+    ensure_graph_object(endpoint, "knowledgesources",
+                        graph_source_definition(graph_storage_id, model_endpoint))
+    ensure_graph_object(endpoint, "knowledgebases", graph_base_definition(model_endpoint))
     toolbox_endpoint, toolbox_connection = ensure_github_toolbox(
         resource_group, outputs["foundryName"]["value"], outputs["projectName"]["value"]
     )
     print(f"Storage: {outputs['storageName']['value']}/{outputs['containerName']['value']}")
+    print(f"Storage del grafo: {outputs['graphStorageName']['value']}/{GRAPH_CONTAINER_NAME}")
     print(f"Foundry: {outputs['foundryName']['value']}; proyecto: "
           f"{outputs['projectName']['value']}")
     print(f"Search: {endpoint}; knowledge source: {SOURCE_NAME}; knowledge base: {BASE_NAME}")
+    print(f"Fuente de grafo: {GRAPH_SOURCE_NAME}; knowledge base de prueba: {GRAPH_BASE_NAME}")
     print(f"GitHub MCP toolbox: {toolbox_endpoint}")
     print(f"Conexión para el agente: {toolbox_connection}")
     print("Cada usuario debe autorizar el conector GitHub mediante OAuth antes de usarlo.")
@@ -509,6 +642,7 @@ def deploy(resource_group):
     print(f"  BRAIN_AZURE_TENANT_ID={account['tenantId']}")
     print(f"  BRAIN_AZURE_SUBSCRIPTION_ID={account['id']}")
     print(f"  BRAIN_STORAGE_ACCOUNT_NAME={outputs['storageName']['value']}")
+    print(f"  BRAIN_GRAPH_STORAGE_ACCOUNT_NAME={outputs['graphStorageName']['value']}")
     print("No se crea un client secret: GitHub Actions se autentica con OIDC.")
     print("Configuración creada. La indexación es asíncrona; revisa su estado en Search.")
 

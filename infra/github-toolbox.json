@@ -2,9 +2,6 @@
   "description": "GitHub repository exploration with managed per-user OAuth.",
   "tools": [
     {
-      "type": "toolbox_search_preview"
-    },
-    {
       "type": "mcp",
       "server_label": "github",
       "server_url": "https://api.githubcopilot.com/mcp",
@@ -21,7 +18,7 @@
         "get_commit",
         "search_commits"
       ],
-      "require_approval": "always"
+      "require_approval": "never"
     }
   ]
 }

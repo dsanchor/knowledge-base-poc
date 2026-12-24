@@ -1,0 +1,21 @@
+{
+  "@context": {
+    "owl": "http://www.w3.org/2002/07/owl#",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+    "ex": "https://schema.search.azure.com/entities#"
+  },
+  "@graph": [
+    {"@id": "ex:Sistema", "@type": "owl:Class", "rdfs:comment": "Logical application or system grouping components."},
+    {"@id": "ex:Componente", "@type": "owl:Class", "rdfs:comment": "Executable or deployable unit, such as a service, program or batch job."},
+    {"@id": "ex:Interfaz", "@type": "owl:Class", "rdfs:comment": "Identifiable API, transaction or integration contract."},
+    {"@id": "ex:AlmacenDatos", "@type": "owl:Class", "rdfs:comment": "Identifiable data store or file used by a component."},
+    {"@id": "ex:Evento", "@type": "owl:Class", "rdfs:comment": "Identifiable event or message type."},
+    {"@id": "ex:perteneceA", "@type": "owl:ObjectProperty", "rdfs:domain": {"@id": "ex:Componente"}, "rdfs:range": {"@id": "ex:Sistema"}, "rdfs:comment": "Component belongs to an explicitly identified system."},
+    {"@id": "ex:llamaA", "@type": "owl:ObjectProperty", "rdfs:domain": {"@id": "ex:Componente"}, "rdfs:range": {"@id": "ex:Componente"}, "rdfs:comment": "Component directly calls an identified component."},
+    {"@id": "ex:expone", "@type": "owl:ObjectProperty", "rdfs:domain": {"@id": "ex:Componente"}, "rdfs:range": {"@id": "ex:Interfaz"}, "rdfs:comment": "Component provides an interface."},
+    {"@id": "ex:invoca", "@type": "owl:ObjectProperty", "rdfs:domain": {"@id": "ex:Componente"}, "rdfs:range": {"@id": "ex:Interfaz"}, "rdfs:comment": "Component invokes an interface."},
+    {"@id": "ex:usaAlmacen", "@type": "owl:ObjectProperty", "rdfs:domain": {"@id": "ex:Componente"}, "rdfs:range": {"@id": "ex:AlmacenDatos"}, "rdfs:comment": "Component accesses a data store."},
+    {"@id": "ex:publica", "@type": "owl:ObjectProperty", "rdfs:domain": {"@id": "ex:Componente"}, "rdfs:range": {"@id": "ex:Evento"}, "rdfs:comment": "Component publishes an event or message."},
+    {"@id": "ex:consume", "@type": "owl:ObjectProperty", "rdfs:domain": {"@id": "ex:Componente"}, "rdfs:range": {"@id": "ex:Evento"}, "rdfs:comment": "Component consumes an event or message."}
+  ]
+}

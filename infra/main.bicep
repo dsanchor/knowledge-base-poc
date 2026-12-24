@@ -193,6 +193,19 @@ resource userAccessesProject 'Microsoft.Authorization/roleAssignments@2022-04-01
 output storageId string = storage.id
 output storageName string = storage.name
 output containerName string = container.name
+module graph './graph.bicep' = {
+  name: 'brain-graph-infra'
+  params: {
+    principalId: principalId
+    location: location
+    searchName: search.name
+    foundryName: foundry.name
+  }
+}
+
+output graphStorageId string = graph.outputs.graphStorageId
+output graphStorageName string = graph.outputs.graphStorageName
+output graphContainerName string = graph.outputs.graphContainerName
 output searchEndpoint string = 'https://${search.name}.search.windows.net'
 output foundryName string = foundry.name
 output projectName string = project.name

@@ -71,10 +71,18 @@ def choose_application(storage_name, requested_id):
     return application_id
 
 
-def configure(repository, resource_group, storage_name, application_id, overwrite):
+def configure(repository, resource_group, storage_name, application_id, overwrite,
+              graph_storage_name=None):
     account = az("account", "show")
     storage_name = choose_storage(resource_group, storage_name)
     application_id = choose_application(storage_name, application_id)
+    if not graph_storage_name:
+        if not storage_name.startswith("stbrain"):
+            raise DeploymentError("Indica la cuenta del grafo con --graph-storage-account.")
+        graph_storage_name = f"stgraph{storage_name[len('stbrain'):]}"
+    graph_storage_name = choose_storage(resource_group, graph_storage_name)
+    if graph_storage_name == storage_name:
+        raise DeploymentError("La cuenta del grafo debe ser distinta de la cuenta documental.")
     repo = json.loads(github(
         "repo", "view", repository, "--json", "nameWithOwner"
     ))["nameWithOwner"]
@@ -83,6 +91,7 @@ def configure(repository, resource_group, storage_name, application_id, overwrit
         "BRAIN_AZURE_TENANT_ID": account["tenantId"],
         "BRAIN_AZURE_SUBSCRIPTION_ID": account["id"],
         "BRAIN_STORAGE_ACCOUNT_NAME": storage_name,
+        "BRAIN_GRAPH_STORAGE_ACCOUNT_NAME": graph_storage_name,
     }
     existing = {
         item["name"]: item["value"]
@@ -126,12 +135,13 @@ def main():
     parser.add_argument("--resource-group", required=True, type=resource_group,
                         help="Grupo de recursos de la cuenta Storage")
     parser.add_argument("--storage-account", help="Cuenta de Storage si hay varias en el grupo")
+    parser.add_argument("--graph-storage-account", help="Cuenta Storage independiente del grafo")
     parser.add_argument("--overwrite", action="store_true",
                         help="Sustituye variables existentes con valores diferentes")
     args = parser.parse_args()
     try:
         configure(args.repository, args.resource_group, args.storage_account,
-                  args.app_id, args.overwrite)
+                  args.app_id, args.overwrite, args.graph_storage_account)
     except (DeploymentError, KeyError, json.JSONDecodeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

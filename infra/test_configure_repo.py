@@ -23,7 +23,7 @@ class ConfigureRepositoryTests(unittest.TestCase):
         if args[:2] == ("account", "show"):
             return {"tenantId": "tenant", "id": "subscription"}
         if args[:3] == ("storage", "account", "list"):
-            return [{"name": "storage"}]
+            return [{"name": "stbrain123"}, {"name": "stgraph123"}]
         if args[:3] == ("ad", "sp", "show"):
             return {"appId": self.client_id}
         raise AssertionError(args)
@@ -55,29 +55,30 @@ class ConfigureRepositoryTests(unittest.TestCase):
             "configure-repo.py", "owner/repo", "--resource-group", "my-rg"
         ]), patch.object(configure_repo, "configure") as configure:
             self.assertEqual(configure_repo.main(), 0)
-            configure.assert_called_once_with("owner/repo", "my-rg", None, None, False)
+            configure.assert_called_once_with("owner/repo", "my-rg", None, None, False, None)
 
     def test_configures_and_repeats_without_rewriting(self):
         with patch.object(configure_repo, "az", side_effect=self.az), \
                 patch.object(configure_repo, "github", side_effect=self.github) as github, \
                 contextlib.redirect_stdout(io.StringIO()):
-            configure_repo.configure("owner/repo", "rg", None, self.client_id, False)
+            configure_repo.configure("owner/repo", "rg", "stbrain123", self.client_id, False)
             self.assertEqual(self.variables, {
                 "BRAIN_AZURE_CLIENT_ID": self.client_id,
                 "BRAIN_AZURE_TENANT_ID": "tenant",
                 "BRAIN_AZURE_SUBSCRIPTION_ID": "subscription",
-                "BRAIN_STORAGE_ACCOUNT_NAME": "storage",
+                "BRAIN_STORAGE_ACCOUNT_NAME": "stbrain123",
+                "BRAIN_GRAPH_STORAGE_ACCOUNT_NAME": "stgraph123",
             })
-            configure_repo.configure("owner/repo", "rg", None, self.client_id, False)
+            configure_repo.configure("owner/repo", "rg", "stbrain123", self.client_id, False)
         writes = [call for call in github.call_args_list if call.args[:2] == ("variable", "set")]
-        self.assertEqual(len(writes), 4)
+        self.assertEqual(len(writes), 5)
 
     def test_conflict_requires_explicit_overwrite_before_any_write(self):
         self.variables["BRAIN_STORAGE_ACCOUNT_NAME"] = "other"
         with patch.object(configure_repo, "az", side_effect=self.az), \
                 patch.object(configure_repo, "github", side_effect=self.github) as github:
             with self.assertRaisesRegex(configure_repo.DeploymentError, "--overwrite"):
-                configure_repo.configure("owner/repo", "rg", None, self.client_id, False)
+                configure_repo.configure("owner/repo", "rg", "stbrain123", self.client_id, False)
         self.assertFalse(any(call.args[:2] == ("variable", "set")
                              for call in github.call_args_list))
 
@@ -87,14 +88,15 @@ class ConfigureRepositoryTests(unittest.TestCase):
             "BRAIN_AZURE_TENANT_ID": "tenant",
             "BRAIN_AZURE_SUBSCRIPTION_ID": "subscription",
             "BRAIN_STORAGE_ACCOUNT_NAME": "other",
+            "BRAIN_GRAPH_STORAGE_ACCOUNT_NAME": "stgraph123",
         }
         with patch.object(configure_repo, "az", side_effect=self.az), \
                 patch.object(configure_repo, "github", side_effect=self.github) as github, \
                 contextlib.redirect_stdout(io.StringIO()):
-            configure_repo.configure("owner/repo", "rg", None, self.client_id, True)
+            configure_repo.configure("owner/repo", "rg", "stbrain123", self.client_id, True)
         writes = [call for call in github.call_args_list if call.args[:2] == ("variable", "set")]
         self.assertEqual(len(writes), 1)
-        self.assertEqual(self.variables["BRAIN_STORAGE_ACCOUNT_NAME"], "storage")
+        self.assertEqual(self.variables["BRAIN_STORAGE_ACCOUNT_NAME"], "stbrain123")
 
     def test_verification_failure_is_reported(self):
         def ignored_writes(*args):
@@ -105,7 +107,7 @@ class ConfigureRepositoryTests(unittest.TestCase):
         with patch.object(configure_repo, "az", side_effect=self.az), \
                 patch.object(configure_repo, "github", side_effect=ignored_writes):
             with self.assertRaisesRegex(configure_repo.DeploymentError, "No se pudieron verificar"):
-                configure_repo.configure("owner/repo", "rg", None, self.client_id, False)
+                configure_repo.configure("owner/repo", "rg", "stbrain123", self.client_id, False)
 
     def test_storage_discovery_rejects_ambiguity(self):
         with patch.object(configure_repo, "az", return_value=[

@@ -8,10 +8,10 @@ La información sobre la arquitectura, las convenciones y las integraciones suel
 
 ## El planteamiento
 
-Cada repositorio conserva su código y su documentación. Un skill compartido ayuda a analizar el código y a generar documentación con referencias a sus fuentes. Un workflow propone los cambios mediante una pull request en el propio repositorio; tras su revisión y fusión, otro workflow publica una selección de documentos en Blob Storage. Foundry IQ ingiere ese contenido en Azure AI Search para ponerlo a disposición de consultas `retrieve`.
+Cada repositorio conserva su código y su documentación. Dos skills compartidos ayudan a generar documentación de codebase y relaciones técnicas con referencias a sus fuentes. Un workflow propone los cambios mediante una pull request en el propio repositorio; tras su revisión y fusión, otro workflow publica una selección de documentos de codebase en Blob Storage. Foundry IQ ingiere ese contenido en Azure AI Search para ponerlo a disposición de consultas `retrieve`.
 
 ```text
-Skill compartido + código de cada servicio
+Skills compartidos + código de cada servicio
   → Agentic Workflow → PR de documentación → revisión y merge
   → workflow de publicación → Blob Storage
   → fuente e indexador de Foundry IQ → índice de Azure AI Search
@@ -26,13 +26,14 @@ La documentación generada es una interpretación del código, no una especifica
 |---|---|
 | [`skills/acquire-codebase-knowledge/`](skills/acquire-codebase-knowledge/) | Skill compartido, script de análisis, referencias y plantillas de documentación. |
 | [`skills/acquire-codebase-knowledge/LICENSE`](skills/acquire-codebase-knowledge/LICENSE) | Licencia MIT del skill de origen. |
+| [`skills/map-repository-relationships/SKILL.md`](skills/map-repository-relationships/SKILL.md) | Skill propio para documentar entidades y relaciones técnicas con evidencia, como entrada futura para un grafo. |
 | [`infra/`](infra/) | Plantilla Bicep, scripts de despliegue y configuración, y pruebas de infraestructura. |
 | [`infra/README.md`](infra/README.md) | Requisitos, despliegue de Azure, identidad, permisos, costes y resolución de problemas. |
 | [`agent/instructions.md`](agent/instructions.md) | Instrucciones del agente Cerebro para consultar la knowledge base y explorar GitHub en modo lectura. |
 
 El skill procede de [github/awesome-copilot](https://github.com/github/awesome-copilot/tree/72b50b3a8e3730d0d4f715cb8202740894414f74/skills/acquire-codebase-knowledge), commit `72b50b3a8e3730d0d4f715cb8202740894414f74`, versión `1.3` según su `SKILL.md`. Los archivos del skill se han copiado sin modificar; la licencia se ha añadido junto a ellos.
 
-Los workflows de generación y publicación se encuentran en cada repositorio consumidor, no en este repositorio central. Compartir el skill tampoco lo instala automáticamente en esos repositorios ni en los runners.
+Los workflows de generación y publicación se encuentran en cada repositorio consumidor, no en este repositorio central. Compartir los skills tampoco los instala automáticamente en esos repositorios ni en los runners.
 
 ## Documentos y publicación
 
@@ -49,6 +50,10 @@ El skill trabaja con siete documentos en `docs/codebase/`:
 | `CONCERNS.md` | Riesgos y aspectos a revisar | No |
 
 El workflow de publicación copia únicamente los cinco documentos permitidos al contenedor compartido, con la ruta `<propietario>/<repositorio>/<archivo>.md`. Añade a la copia publicada la identidad y URL del repositorio, la rama de publicación y la ruta del documento, sin modificar los archivos originales. Cada repositorio mantiene su propia documentación y su propio prefijo.
+
+El segundo skill propone `docs/graph/RELATIONSHIPS.md` con entidades, relaciones dirigidas, evidencias, SHA de código analizado y cuestiones pendientes. El workflow actualizado permite incluirlo junto con los siete documentos anteriores en una única PR. La identidad y el destino externos pueden quedar sin resolver: no se inventan relaciones entre componentes.
+
+El workflow de publicación copia ese archivo a la cuenta independiente de grafo, en `graph-knowledge/github/<propietario>/<repositorio>/RELATIONSHIPS.md`. La fuente `ks-graph` y la base de prueba `kb-brain-graph` están creadas en Azure; en la primera sincronización el contenedor estaba vacío. Los adaptadores de otras fuentes son propuestas. Generar el Markdown no demuestra que la extracción haya funcionado.
 
 ## Agente Cerebro
 
@@ -93,7 +98,7 @@ La conexión existente `search-brain` apunta al servicio de Search: no implica q
 
 #### 4. Añadir el toolbox de GitHub
 
-En **Tools**, añadir manualmente el toolbox `brain-github`. Seleccionar su endpoint versionado y la conexión de proyecto `brain-github-tb-v<versión>` que muestra el despliegue; ambos deben corresponder a la misma versión. Tool Search permite descubrir las operaciones de GitHub bajo demanda.
+En **Tools**, añadir manualmente el toolbox `brain-github`. Seleccionar su endpoint versionado y la conexión de proyecto `brain-github-tb-v<versión>` que muestra el despliegue; ambos deben corresponder a la misma versión. El toolbox expone directamente las operaciones permitidas de GitHub, sin Tool Search.
 
 El conector utiliza OAuth gestionado y cada persona debe autorizar su propia cuenta GitHub. La configuración solicita solo operaciones de lectura, pero el scope OAuth `repo` puede conceder permisos de escritura amplios: revisar el consentimiento y validar las operaciones disponibles antes de usarlo. Los detalles están en [Toolbox GitHub MCP](infra/README.md#toolbox-github-mcp).
 
@@ -117,15 +122,15 @@ La PoC no configura permisos documentales por usuario en el índice: las instruc
 6. [Desplegar Azure y publicar los documentos](#7-publicar-documentos-aprobados-en-foundry-iq).
 7. [Verificar la ingesta y consultar la knowledge base](#8-verificar-la-ingesta-y-consultar).
 
-## Distribuir el skill y generar documentación en cada repositorio
+## Distribuir los skills y generar documentación en cada repositorio
 
-El repositorio central mantiene una única copia del [skill](skills/acquire-codebase-knowledge/SKILL.md). Cada repositorio consumidor tiene su propio Agentic Workflow, que analiza **solo ese repositorio** y propone sus documentos mediante una PR en él.
+El repositorio central mantiene [el skill de codebase](skills/acquire-codebase-knowledge/SKILL.md) y [el skill de relaciones](skills/map-repository-relationships/SKILL.md). Cada repositorio consumidor tiene su propio Agentic Workflow, que analiza **solo ese repositorio** y propone sus documentos mediante una PR en él.
 
 ```text
                   knowledge-base-poc
-                skill + versión aprobada
+                skills + versiones aprobadas
                     │     │     │
-          lectura del skill en cada ejecución
+          lectura de los skills en cada ejecución
                     │     │     │
      repositorio A        │       repositorio B
        workflow propio    │        workflow propio
@@ -135,13 +140,13 @@ El repositorio central mantiene una única copia del [skill](skills/acquire-code
 
 La documentación generada permanece en cada repositorio. El repositorio central **no recibe una copia automáticamente**. Los workflows de publicación descritos en la sección 7 copian los documentos aprobados a Blob para que Foundry IQ los ingiera.
 
-### 1. Publicar una versión del skill central
+### 1. Publicar versiones de los skills centrales
 
-1. Revisar el skill completo, en particular `scripts/scan.py`, sus referencias, plantillas y licencia.
+1. Revisar ambos skills completos, en particular `scripts/scan.py`, las referencias, plantillas y licencia del skill de codebase, y el contrato y vocabulario del skill de relaciones.
 2. Revisar los cambios locales de `knowledge-base-poc` y publicarlos en su rama principal siguiendo el proceso de PR habitual.
 3. Anotar:
    - `OWNER`: organización o usuario propietario del repositorio en GitHub.
-   - `SHA_CENTRAL`: SHA completo de 40 caracteres de un **commit publicado de `knowledge-base-poc`** que incluya el skill revisado.
+   - `SHA_CODEBASE` y `SHA_GRAFO`: SHA completos de 40 caracteres de **commits publicados de `knowledge-base-poc`** que incluyan los respectivos skills revisados. Pueden ser distintos.
 
 Para obtener el SHA una vez situada la copia local en ese commit:
 
@@ -149,9 +154,9 @@ Para obtener el SHA una vez situada la copia local en ese commit:
 git rev-parse HEAD
 ```
 
-Comprobar que ese commit también existe en el remoto y es accesible para las identidades que consumirán el skill. **No usar como `SHA_CENTRAL` el commit de `github/awesome-copilot`** registrado como procedencia en el README: pertenece a otro repositorio.
+Comprobar que cada commit existe en el remoto y es accesible para las identidades que consumirán los skills. **No usar como SHA el commit de `github/awesome-copilot`** registrado como procedencia: pertenece a otro repositorio. Los cinco workflows locales de la PoC fijan `SHA_CODEBASE` a `0205208ddd355a41ddf4936838748f74047f08fa` y `SHA_GRAFO` a `006318fa22ded6e9c3336798c18ad1399cc4c3f7`.
 
-Al actualizar el skill, crear y aprobar una nueva versión en el repositorio central y cambiar explícitamente el SHA de los workflows consumidores mediante PRs. Mantener el SHA anterior mientras no se apruebe la actualización. Cambiar el repositorio central por sí solo no actualiza los workflows fijados a un SHA.
+Al actualizar un skill, crear y aprobar una nueva versión en el repositorio central y cambiar explícitamente su SHA en los workflows consumidores mediante PRs. Mantener el SHA anterior mientras no se apruebe la actualización. Cambiar el repositorio central por sí solo no actualiza los workflows fijados a un SHA.
 
 ### 2. Dos maneras de utilizar el skill
 
@@ -164,9 +169,10 @@ Para utilizarlo localmente se necesitan Git, Python 3.8 o superior, un agente co
 
 ```bash
 gh skill install . acquire-codebase-knowledge --from-local --agent github-copilot --scope user
+gh skill install . map-repository-relationships --from-local --agent github-copilot --scope user
 ```
 
-Abrir después el repositorio que se quiere analizar y pedir al agente que utilice `acquire-codebase-knowledge`. Revisar los siete documentos de `docs/codebase/`, sus evidencias y los marcadores `[TODO]` y `[ASK USER]` antes de proponer una PR.
+Abrir después el repositorio que se quiere analizar y pedir al agente que utilice ambos skills. Revisar los siete documentos de `docs/codebase/`, el de `docs/graph/`, sus evidencias y las cuestiones pendientes antes de proponer una PR.
 
 La instalación crea una copia en el entorno de usuario; revisar la versión y actualizarla expresamente cuando cambie el skill central. No se instala en Actions. Consultar [instalación de skills](https://cli.github.com/manual/gh_skill_install). Para automatización, el campo `skills:` permite fijar el SHA central; [APM](https://github.github.com/gh-aw/reference/dependencies/) ofrece otra opción para gestionar dependencias.
 
@@ -204,7 +210,7 @@ La extensión se instala una vez en el entorno local; `gh aw init` modifica arch
 
 #### 4.2 Añadir la definición
 
-Crear en el **repositorio consumidor** `.github/workflows/generate-codebase-knowledge.md` con el siguiente contenido. Sustituir `OWNER` y `SHA_CENTRAL` por los valores reales de la sección 1. El ejemplo supone que el repositorio central es privado y utiliza el secret indicado:
+Crear en el **repositorio consumidor** `.github/workflows/generate-codebase-knowledge.md` con el siguiente contenido. Sustituir `OWNER`, `SHA_CODEBASE` y `SHA_GRAFO` por los valores reales de la sección 1. El ejemplo supone que el repositorio central es privado y utiliza el secret indicado:
 
 ```markdown
 ---
@@ -218,12 +224,14 @@ permissions:
   copilot-requests: write
 
 skills:
-  - skill: OWNER/knowledge-base-poc/skills/acquire-codebase-knowledge@SHA_CENTRAL
+  - skill: OWNER/knowledge-base-poc/skills/acquire-codebase-knowledge@SHA_CODEBASE
+    github-token: ${{ secrets.KNOWLEDGE_BASE_READ_TOKEN }}
+  - skill: OWNER/knowledge-base-poc/skills/map-repository-relationships@SHA_GRAFO
     github-token: ${{ secrets.KNOWLEDGE_BASE_READ_TOKEN }}
 
 pre-agent-steps:
   - name: Preparar directorio de documentación
-    run: mkdir -p docs/codebase
+    run: mkdir -p docs/codebase docs/graph
   - name: Configurar identidad Git local
     run: |
       git config --local user.name "github-actions[bot]"
@@ -246,7 +254,7 @@ safe-outputs:
     max: 1
     if-no-changes: ignore
     fallback-as-issue: false
-    max-patch-files: 7
+    max-patch-files: 8
     allowed-files:
       - docs/codebase/STACK.md
       - docs/codebase/STRUCTURE.md
@@ -255,20 +263,25 @@ safe-outputs:
       - docs/codebase/INTEGRATIONS.md
       - docs/codebase/TESTING.md
       - docs/codebase/CONCERNS.md
+      - docs/graph/RELATIONSHIPS.md
 
 timeout-minutes: 30
 ---
 
 # Generar conocimiento del repositorio
 
-Utiliza el skill acquire-codebase-knowledge instalado para esta ejecución.
+Utiliza los skills acquire-codebase-knowledge y map-repository-relationships
+instalados para esta ejecución.
 Trabaja exclusivamente sobre el repositorio y commit que se han descargado.
-Registra el SHA analizado mediante git rev-parse HEAD y lee el SHA del skill
-configurado en .github/workflows/generate-codebase-knowledge.md.
+Registra el SHA analizado mediante git rev-parse HEAD y lee los SHA de los skills
+configurados en .github/workflows/generate-codebase-knowledge.md.
 
 Sigue el skill: inspecciona el código y la configuración, ejecuta su scan desde
 la raíz y mantén los siete documentos de docs/codebase/. La limpieza del scan
 es la única excepción: la realiza el paso post-steps después de tu ejecución.
+Usa map-repository-relationships para generar docs/graph/RELATIONSHIPS.md,
+conforme a su contrato y con evidencias del código analizado. Distingue
+relaciones respaldadas, pendientes de revisión y cuestiones sin resolver.
 Sustenta las afirmaciones con rutas concretas y, cuando sea posible, líneas.
 No infieras requisitos ni intención de negocio no confirmados.
 
@@ -277,17 +290,17 @@ interactiva ni inventes una. Incluye las preguntas pendientes en la PR.
 No incluyas el archivo temporal de scan, secretos, código ni otros archivos.
 No intentes borrar el scan: lo limpiará el workflow después de tu ejecución.
 
-Si los documentos cambian, crea una rama local y añade únicamente los siete
+Si los documentos cambian, crea una rama local y añade únicamente los ocho
 archivos permitidos con git add. Haz el commit con git commit -m, sin opciones
 git -c; ejecuta cada comando Git por separado. Solicita después una única PR
 borrador mediante create_pull_request en este repositorio. Incluye el SHA de
-código analizado, el SHA del skill configurado, las evidencias y las
+código analizado, los SHA de los skills configurados, las evidencias y las
 limitaciones. No hagas merge ni incluyas el scan en el commit.
 Si no hay cambios, finaliza sin crear PR. Si no puedes completar el análisis,
 informa del error y no solicites una PR parcial como si hubiera tenido éxito.
 ```
 
-Si el repositorio central es público y la política permite usarlo sin credencial, se puede quitar la línea `github-token`. Si es privado, mantener la autenticación explícita. Para usar una GitHub App en vez de un token, consultar la sintaxis `skills[].github-app` en la [referencia de `skills:`](https://github.github.com/gh-aw/reference/frontmatter/#frontmatter-skills-skills).
+Si el repositorio central es público y la política permite usarlo sin credencial, se pueden quitar las líneas `github-token`. Si es privado, mantener la autenticación explícita en ambos skills. Para usar una GitHub App en vez de un token, consultar la sintaxis `skills[].github-app` en la [referencia de `skills:`](https://github.github.com/gh-aw/reference/frontmatter/#frontmatter-skills-skills).
 
 `allowed-files` limita los archivos que el safe output puede incluir en la PR; no garantiza que estén completos ni que el análisis o el contenido sean correctos. Las instrucciones de no publicar resultados parciales tampoco son una validación determinista: revisar la PR y el estado de la ejecución. `python3:*` permite ejecutar Python con argumentos arbitrarios dentro del entorno del agente: revisar ese riesgo, el runner, la red y los scripts, y usar solo datos y entornos aprobados. No dar al agente acceso indiscriminado a secretos o redes.
 
@@ -309,9 +322,9 @@ Revisar tanto `.github/workflows/generate-codebase-knowledge.md` como el `.lock.
 
 #### 4.4 Validar la ejecución
 
-1. Confirmar en Actions que la descarga del skill y el motor han funcionado, y que se ha usado el commit central esperado.
-2. Confirmar que el agente ha utilizado el skill, ejecutado su scan y documentado el SHA del código analizado.
-3. Revisar que la PR sea del mismo repositorio, contenga únicamente los siete documentos permitidos y cite evidencias reales. Comprobar la ausencia de `.codebase-scan.txt`, secretos y artefactos generados.
+1. Confirmar en Actions que la descarga de ambos skills y el motor han funcionado, y que se han usado los commits centrales esperados.
+2. Confirmar que el agente ha utilizado ambos skills, ejecutado el scan y documentado el SHA del código analizado.
+3. Revisar que la PR sea del mismo repositorio, contenga únicamente los ocho documentos permitidos y cite evidencias reales, incluidos tipos, dirección e identidad de cada relación. Comprobar la ausencia de `.codebase-scan.txt`, secretos y artefactos generados.
 4. Revisar el contenido y resolver las preguntas con los responsables. Aprobar y fusionar manualmente solo si cumple los criterios de la PoC.
 5. Repetir sin cambios de código en una ejecución posterior: si no hay cambios de documentación, no debe abrir una PR vacía. Una diferencia genuina producida por el agente puede necesitar revisión; no asumir determinismo.
 
@@ -341,18 +354,20 @@ El skill original realiza un análisis completo y genera siete documentos; un pr
    python3 deploy.py <nombre-resource-group>
    ```
 
-   El despliegue crea o reutiliza los recursos, la fuente `ks-github`, la knowledge base `kb-brain` y la identidad publicadora. Revisa los permisos, el alcance de la federación y los costes en la [guía de infraestructura](infra/README.md).
+   El despliegue prepara `ks-github` y `kb-brain`, y además `ks-graph` y `kb-brain-graph`. Para el grafo requiere despliegues existentes de `gpt-5` y `text-embedding-3-large`. Revisa cambios en recursos existentes, permisos y costes en la [guía de infraestructura](infra/README.md).
 2. Desde `infra/`, configurar las variables de Actions de cada repositorio consumidor:
 
    ```bash
-   python3 configure-repo.py OWNER/REPOSITORIO --resource-group <nombre-resource-group>
+   python3 configure-repo.py OWNER/REPOSITORIO --resource-group <nombre-resource-group> --storage-account <cuenta-documental>
    ```
 
-   El script utiliza la suscripción activa y busca la aplicación publicadora por nombre. Si es necesario, se puede indicar `--app-id <application-client-id>` o `--storage-account <cuenta>`; los valores existentes diferentes solo se sobrescriben con `--overwrite`. El script configura variables, pero no crea ni valida la federación OIDC ni los permisos de Storage.
-3. Incorporar el workflow `publish-codebase-docs.yml` a cada repositorio consumidor. Los cinco servicios de ejemplo incluyen su propia copia en `.github/workflows/`. El workflow usa GitHub OIDC y necesita las variables configuradas y el rol **Storage Blob Data Contributor** sobre el contenedor.
-4. Fusionar la documentación revisada en `main`. Cualquier cambio bajo `docs/codebase/` en un push a `main` activa el workflow de publicación; también se puede ejecutar manualmente desde Actions en `main`. Comprobar el resultado de la ejecución.
+   El script utiliza la suscripción activa y busca la aplicación publicadora por nombre. Deduce la cuenta `stgraph...` de `stbrain...`; para otros nombres indica `--graph-storage-account <cuenta-grafo>`. Los valores existentes diferentes solo se sobrescriben con `--overwrite`. El script no crea ni valida la federación OIDC ni los permisos de Storage.
+3. Incorporar los workflows actualizados a cada repositorio consumidor. El workflow usa GitHub OIDC y necesita las variables configuradas y el rol **Storage Blob Data Contributor** en ambos contenedores.
+4. Generar, revisar y fusionar la documentación en `main`. Un cambio bajo `docs/codebase/` o `docs/graph/` activa la publicación; también puede ejecutarse manualmente desde Actions en `main`. Comprobar el resultado.
 
 El workflow publica únicamente `ARCHITECTURE.md`, `CONVENTIONS.md`, `INTEGRATIONS.md`, `STACK.md` y `STRUCTURE.md`, bajo `<propietario>/<repositorio>/<archivo>.md`. Los cambios de `CONCERNS.md`, `TESTING.md` u otros archivos de `docs/codebase/` también lo activan, pero esos archivos no se publican. En cada ejecución se sobrescriben los cinco blobs permitidos presentes, aunque su contenido no haya cambiado; si falta un archivo permitido, se elimina su blob. La cabecera indica la rama que publica el documento, no necesariamente la versión de código analizada: esa versión se conserva en el propio documento.
+
+También publica exclusivamente `docs/graph/RELATIONSHIPS.md` en `graph-knowledge/github/<propietario>/<repositorio>/RELATIONSHIPS.md`. Si falta, elimina solo ese blob. La política de soft delete de la fuente de grafo está configurada, pero la retirada efectiva de relaciones y la baja de repositorios aún deben probarse. Ver la [ontología y guía de grafo](infra/README.md#entity-graph-y-ontología).
 
 Al migrar desde el prefijo anterior `<repositorio>/`, el workflow no elimina los blobs antiguos. Su limpieza es manual y debe limitarse a los prefijos antiguos que correspondan.
 
