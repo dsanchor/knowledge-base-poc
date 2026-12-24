@@ -171,6 +171,195 @@ class PublisherIdentityTests(unittest.TestCase):
         )
 
 
+class GitHubToolboxTests(unittest.TestCase):
+    def setUp(self):
+        self.endpoint = "https://foundry.example/api/projects/brain"
+        self.properties = {
+            "category": "RemoteTool",
+            "authType": "OAuth2",
+            "target": deploy.GITHUB_MCP_URL,
+            "connectorName": deploy.GITHUB_MCP_CONNECTOR,
+            "metadata": {
+                "type": "catalog_MCP",
+                "toolEntityId": deploy.GITHUB_MCP_ENTITY,
+            },
+        }
+        with open(deploy.Path(deploy.__file__).with_name("github-toolbox.json"),
+                  encoding="utf-8") as file:
+            self.definition = json.load(file)
+        self.definition["version"] = "1"
+        self.versions = {"1": self.definition}
+        self.default_version = "1"
+        self.toolbox_properties = {
+            "category": "RemoteTool",
+            "authType": "UserEntraToken",
+            "target": "https://foundry.example/toolbox/versions/1/mcp",
+            "audience": "https://ai.azure.com",
+            "metadata": {
+                "type": "toolbox_MCP",
+                "toolboxName": deploy.GITHUB_TOOLBOX,
+                "toolboxVersion": "1",
+            },
+        }
+        self.connections = []
+        self.toolboxes = []
+        self.created = []
+
+    def az(self, *args):
+        if args[:3] == ("cognitiveservices", "account", "show"):
+            return {"properties": {"endpoints": {"AI Foundry API": "https://foundry.example/"}}}
+        if args[:3] == ("rest", "--method", "get"):
+            properties = (self.toolbox_properties if deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX in args[-1]
+                          else self.properties)
+            return {"properties": properties}
+        if args[:3] == ("rest", "--method", "post"):
+            version = json.loads(args[args.index("--body") + 1])
+            version["version"] = "2"
+            self.versions["2"] = version
+            self.created.append("version")
+            return {"version": "2"}
+        self.fail(f"Unexpected Azure call: {args}")
+
+    def azd(self, *args):
+        self.assertIn(self.endpoint, args)
+        action = args[:3]
+        if action == ("ai", "connection", "list"):
+            return self.connections
+        if action == ("ai", "connection", "create"):
+            self.created.append(args[3])
+            self.connections.append({"name": args[3]})
+            return {"state": "created"}
+        if action == ("ai", "connection", "show"):
+            return {"id": f"/subscriptions/test/resourceGroups/rg/connections/{args[3]}"}
+        if action == ("ai", "toolbox", "list"):
+            return {"toolboxes": self.toolboxes}
+        if action == ("ai", "toolbox", "create"):
+            self.created.append("toolbox")
+            self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+            return {"version": "1"}
+        if action == ("ai", "toolbox", "show"):
+            number = args[args.index("--version") + 1] if "--version" in args else self.default_version
+            return {"endpoint": f"https://foundry.example/toolbox/versions/{number}/mcp",
+                    "version": self.versions[number]}
+        if args[:4] == ("ai", "toolbox", "versions", "list"):
+            return {"versions": [{"version": number} for number in self.versions]}
+        if action == ("ai", "toolbox", "publish"):
+            self.default_version = args[4]
+            self.created.append("publish")
+            return {}
+        self.fail(f"Unexpected azd call: {args}")
+
+    def test_create_and_reuse_without_overwriting(self):
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            for _ in range(2):
+                self.assertEqual(deploy.ensure_github_toolbox("rg", "foundry", "brain"),
+                                 ("https://foundry.example/toolbox/versions/1/mcp",
+                                  deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "1"))
+        self.assertEqual(self.created, [deploy.GITHUB_MCP_CONNECTION, "toolbox",
+                                        deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "1"])
+
+    def test_conflicting_connection_is_not_overwritten(self):
+        self.connections.append({"name": deploy.GITHUB_MCP_CONNECTION})
+        self.properties["connectorName"] = "another-connector"
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            with self.assertRaisesRegex(deploy.DeploymentError, "conexión.*diferente"):
+                deploy.ensure_github_toolbox("rg", "foundry", "brain")
+        self.assertEqual(self.created, [])
+
+    def test_conflicting_toolbox_connection_is_not_overwritten(self):
+        self.connections.extend([{"name": deploy.GITHUB_MCP_CONNECTION},
+                                 {"name": deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "1"}])
+        self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+        self.toolbox_properties["target"] = "https://foundry.example/other-version"
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            with self.assertRaisesRegex(deploy.DeploymentError, "conexión.*diferente"):
+                deploy.ensure_github_toolbox("rg", "foundry", "brain")
+        self.assertEqual(self.created, [])
+
+    def test_conflicting_toolbox_is_not_overwritten(self):
+        self.connections.append({"name": deploy.GITHUB_MCP_CONNECTION})
+        self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+        self.definition["tools"][1]["headers"] = {}
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            with self.assertRaisesRegex(deploy.DeploymentError, "toolbox.*diferente"):
+                deploy.ensure_github_toolbox("rg", "foundry", "brain")
+        self.assertEqual(self.created, [])
+
+    def test_upgrades_tool_search_without_repointing_existing_connection(self):
+        self.connections.extend([{"name": deploy.GITHUB_MCP_CONNECTION},
+                                 {"name": "brain-github-toolbox"}])
+        self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+        self.definition["tools"].pop(0)
+        self.toolbox_properties["target"] = "https://foundry.example/toolbox/versions/2/mcp"
+        self.toolbox_properties["metadata"]["toolboxVersion"] = "2"
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            for _ in range(2):
+                self.assertEqual(deploy.ensure_github_toolbox("rg", "foundry", "brain"),
+                                 ("https://foundry.example/toolbox/versions/2/mcp",
+                                  deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "2"))
+        self.assertEqual(self.created, ["version", deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "2",
+                                        "publish"])
+        self.assertIn({"name": "brain-github-toolbox"}, self.connections)
+
+    def test_removes_invalid_tool_without_repointing_existing_connection(self):
+        self.connections.extend([{"name": deploy.GITHUB_MCP_CONNECTION},
+                                 {"name": deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "1"}])
+        self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+        self.definition["tools"][1]["allowed_tools"].insert(0, "get_repository_tree")
+        self.toolbox_properties["target"] = "https://foundry.example/toolbox/versions/2/mcp"
+        self.toolbox_properties["metadata"]["toolboxVersion"] = "2"
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            for _ in range(2):
+                self.assertEqual(deploy.ensure_github_toolbox("rg", "foundry", "brain"),
+                                 ("https://foundry.example/toolbox/versions/2/mcp",
+                                  deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "2"))
+        self.assertEqual(self.created, ["version", deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "2",
+                                        "publish"])
+        self.assertIn({"name": deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "1"}, self.connections)
+
+    def test_upgrades_legacy_toolbox_without_tool_search_and_invalid_tool(self):
+        self.connections.append({"name": deploy.GITHUB_MCP_CONNECTION})
+        self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+        self.definition["tools"][1]["allowed_tools"].insert(0, "get_repository_tree")
+        self.definition["tools"].pop(0)
+        self.toolbox_properties["target"] = "https://foundry.example/toolbox/versions/2/mcp"
+        self.toolbox_properties["metadata"]["toolboxVersion"] = "2"
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            deploy.ensure_github_toolbox("rg", "foundry", "brain")
+        self.assertEqual(self.created, ["version", deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "2",
+                                        "publish"])
+
+    def test_reuses_unpublished_matching_version_after_interrupted_upgrade(self):
+        self.connections.append({"name": deploy.GITHUB_MCP_CONNECTION})
+        self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+        self.versions["2"] = {**self.definition, "version": "2"}
+        self.definition["tools"] = self.definition["tools"][1:]
+        self.toolbox_properties["target"] = "https://foundry.example/toolbox/versions/2/mcp"
+        self.toolbox_properties["metadata"]["toolboxVersion"] = "2"
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            deploy.ensure_github_toolbox("rg", "foundry", "brain")
+        self.assertEqual(self.created, [deploy.GITHUB_TOOLBOX_CONNECTION_PREFIX + "2", "publish"])
+
+    def test_does_not_upgrade_toolbox_with_unmanaged_policy(self):
+        self.connections.append({"name": deploy.GITHUB_MCP_CONNECTION})
+        self.toolboxes.append({"name": deploy.GITHUB_TOOLBOX})
+        self.definition["tools"].pop(0)
+        self.definition["policies"] = {"rai_config": {"rai_policy_name": "custom"}}
+        with patch.object(deploy, "az", side_effect=self.az), \
+                patch.object(deploy, "azd", side_effect=self.azd):
+            with self.assertRaisesRegex(deploy.DeploymentError, "toolbox.*diferente"):
+                deploy.ensure_github_toolbox("rg", "foundry", "brain")
+        self.assertEqual(self.created, [])
+
+
 class AzureCallsTests(unittest.TestCase):
     @patch.object(deploy.time, "sleep")
     @patch.object(deploy, "az")
@@ -203,8 +392,9 @@ class AzureCallsTests(unittest.TestCase):
 
     @patch.object(deploy, "ensure_base")
     @patch.object(deploy, "ensure_source")
+    @patch.object(deploy, "ensure_github_toolbox", return_value=("https://toolbox", "connection"))
     @patch.object(deploy, "az")
-    def test_new_group_uses_swedencentral(self, az, ensure_source, ensure_base):
+    def test_new_group_uses_swedencentral(self, az, ensure_toolbox, ensure_source, ensure_base):
         outputs = {
             "storageId": {"value": "/storage/id"},
             "storageName": {"value": "storage"},
@@ -232,11 +422,13 @@ class AzureCallsTests(unittest.TestCase):
         publisher.assert_called_once_with("new-rg", "/storage/id", "example", 123456)
         ensure_source.assert_called_once_with("https://search", "/storage/id")
         ensure_base.assert_called_once_with("https://search")
+        ensure_toolbox.assert_called_once_with("new-rg", "foundry", "brain")
 
     @patch.object(deploy, "ensure_base")
     @patch.object(deploy, "ensure_source")
+    @patch.object(deploy, "ensure_github_toolbox", return_value=("https://toolbox", "connection"))
     @patch.object(deploy, "az")
-    def test_existing_group_uses_its_location(self, az, ensure_source, ensure_base):
+    def test_existing_group_uses_its_location(self, az, ensure_toolbox, ensure_source, ensure_base):
         outputs = {
             name: {"value": value}
             for name, value in {

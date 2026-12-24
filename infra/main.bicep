@@ -78,6 +78,22 @@ resource foundry 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
   }
 }
 
+resource modelDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = {
+  parent: foundry
+  name: 'gpt-6.1-sol'
+  sku: {
+    name: 'GlobalStandard'
+    capacity: 1000
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: 'gpt-6.1-sol'
+      version: '2026-09-29'
+    }
+  }
+}
+
 resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
   parent: foundry
   name: 'brain'
@@ -88,6 +104,15 @@ resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
   properties: {
     displayName: 'Brain'
     description: 'Knowledge base proof of concept'
+  }
+}
+
+module monitoring './monitoring.bicep' = {
+  name: 'brain-monitoring'
+  params: {
+    location: location
+    foundryName: foundry.name
+    projectName: project.name
   }
 }
 
@@ -171,3 +196,4 @@ output containerName string = container.name
 output searchEndpoint string = 'https://${search.name}.search.windows.net'
 output foundryName string = foundry.name
 output projectName string = project.name
+output applicationInsightsName string = monitoring.outputs.applicationInsightsName

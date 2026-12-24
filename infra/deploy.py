@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Deploy the Azure resources and create the Search knowledge objects."""
 
+import copy
 import json
 import os
 import re
@@ -20,6 +21,15 @@ PUBLISHER_ROLE = "Storage Blob Data Contributor"
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_OIDC_AUDIENCE = "api://AzureADTokenExchange"
 GITHUB_FEDERATION_NAME = "github-owner-main"
+GITHUB_MCP_CONNECTION = "brain-github-mcp"
+GITHUB_TOOLBOX = "brain-github"
+GITHUB_TOOLBOX_CONNECTION_PREFIX = "brain-github-tb-v"
+GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp"
+GITHUB_MCP_CONNECTOR = "foundrygithubmcp"
+GITHUB_MCP_ENTITY = (
+    "azureml://location/eastus/apiCenter/registry-prod-bl/"
+    "type/tools/objectId/github-mcp-server/version/1"
+)
 
 
 class DeploymentError(Exception):
@@ -37,6 +47,17 @@ def az(*args):
         return json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise DeploymentError("Azure CLI did not return valid JSON.") from exc
+
+
+def azd(*args):
+    command = ["azd", *args, "--no-prompt", "--output", "json"]
+    result = subprocess.run(command, text=True, capture_output=True, check=False)
+    if result.returncode:
+        raise DeploymentError(result.stderr.strip() or f"azd failed: {args[0]}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise DeploymentError("azd did not return valid JSON.") from exc
 
 
 def github_owner_from_remote(remote_url):
@@ -294,6 +315,154 @@ def ensure_base(endpoint):
                               "revísala antes de continuar.")
 
 
+def connection_properties(name, endpoint_args):
+    connection = azd("ai", "connection", "show", name, *endpoint_args)
+    connection_id = connection.get("id")
+    if not connection_id or not connection_id.startswith("/subscriptions/"):
+        raise DeploymentError(f"No se pudo obtener el ID de la conexión {name}.")
+    response = az(
+        "rest", "--method", "get",
+        "--url", f"https://management.azure.com{connection_id}?api-version=2025-06-01",
+    )
+    return response.get("properties") or {}
+
+
+def toolbox_matches(toolbox, expected_tools):
+    version = toolbox.get("version") or {}
+    tools = version.get("tools")
+    return (
+        isinstance(tools, list)
+        and tools == expected_tools
+        and not version.get("skills")
+        and not version.get("policies")
+        and not version.get("metadata")
+    )
+
+
+def ensure_github_toolbox(resource_group, foundry_name, project_name):
+    account = az("cognitiveservices", "account", "show",
+                 "--resource-group", resource_group, "--name", foundry_name)
+    foundry_endpoint = (account.get("properties", {}).get("endpoints") or {}).get(
+        "AI Foundry API"
+    )
+    if not foundry_endpoint or urlparse(foundry_endpoint).scheme != "https":
+        raise DeploymentError("No se pudo obtener el endpoint HTTPS de Foundry.")
+    project_endpoint = f"{foundry_endpoint.rstrip('/')}/api/projects/{project_name}"
+    endpoint_args = ("--project-endpoint", project_endpoint)
+    connections = azd("ai", "connection", "list", *endpoint_args)
+    if not any(item.get("name") == GITHUB_MCP_CONNECTION for item in connections):
+        azd(
+            "ai", "connection", "create", GITHUB_MCP_CONNECTION,
+            "--kind", "remote-tool",
+            "--target", GITHUB_MCP_URL,
+            "--auth-type", "oauth2",
+            "--connector-name", GITHUB_MCP_CONNECTOR,
+            "--metadata", "type=catalog_MCP",
+            "--metadata", f"toolEntityId={GITHUB_MCP_ENTITY}",
+            *endpoint_args,
+        )
+    properties = connection_properties(GITHUB_MCP_CONNECTION, endpoint_args)
+    metadata = properties.get("metadata") or {}
+    if (properties.get("category") != "RemoteTool"
+            or properties.get("authType") != "OAuth2"
+            or properties.get("target", "").rstrip("/") != GITHUB_MCP_URL
+            or properties.get("connectorName") != GITHUB_MCP_CONNECTOR
+            or metadata.get("type") != "catalog_MCP"
+            or metadata.get("toolEntityId") != GITHUB_MCP_ENTITY):
+        raise DeploymentError(
+            f"La conexión {GITHUB_MCP_CONNECTION} tiene una configuración diferente; revísala."
+        )
+
+    definition_file = Path(__file__).with_name("github-toolbox.json")
+    definition = json.loads(definition_file.read_text(encoding="utf-8"))
+    toolboxes = azd("ai", "toolbox", "list", *endpoint_args)["toolboxes"]
+    if not any(item.get("name") == GITHUB_TOOLBOX for item in toolboxes):
+        azd("ai", "toolbox", "create", GITHUB_TOOLBOX,
+            "--from-file", str(definition_file), *endpoint_args)
+    toolbox = azd("ai", "toolbox", "show", GITHUB_TOOLBOX, *endpoint_args)
+    expected_tools = definition["tools"]
+    promote = False
+    if not toolbox_matches(toolbox, expected_tools):
+        previous_tools = copy.deepcopy(expected_tools)
+        next(tool for tool in previous_tools if tool.get("type") == "mcp")[
+            "allowed_tools"
+        ].insert(0, "get_repository_tree")
+        previous_versions = [
+            previous_tools,
+            [tool for tool in previous_tools if tool.get("type") != "toolbox_search_preview"],
+            [tool for tool in expected_tools if tool.get("type") != "toolbox_search_preview"],
+        ]
+        if not any(toolbox_matches(toolbox, tools) for tools in previous_versions):
+            raise DeploymentError(
+                f"El toolbox {GITHUB_TOOLBOX} tiene una configuración diferente; revísalo."
+            )
+        versions = azd("ai", "toolbox", "versions", "list",
+                       GITHUB_TOOLBOX, *endpoint_args)["versions"]
+        candidate = None
+        for item in reversed(versions):
+            existing = azd("ai", "toolbox", "show", GITHUB_TOOLBOX,
+                           "--version", str(item["version"]), *endpoint_args)
+            if toolbox_matches(existing, expected_tools):
+                candidate = existing
+                break
+        if candidate is None:
+            created = az(
+                "rest", "--method", "post", "--resource", "https://ai.azure.com",
+                "--url", f"{project_endpoint}/toolboxes/{GITHUB_TOOLBOX}/versions?api-version=v1",
+                "--headers", "Content-Type=application/json",
+                "--body", json.dumps(definition),
+            )
+            if not created.get("version"):
+                raise DeploymentError("Foundry no devolvió la versión creada del toolbox.")
+            candidate = azd("ai", "toolbox", "show", GITHUB_TOOLBOX,
+                            "--version", str(created["version"]), *endpoint_args)
+            if not toolbox_matches(candidate, expected_tools):
+                raise DeploymentError("La versión creada del toolbox tiene configuración diferente.")
+        toolbox = candidate
+        promote = True
+    endpoint = toolbox.get("endpoint")
+    version = (toolbox.get("version") or {}).get("version")
+    if not endpoint or not version:
+        raise DeploymentError("Foundry no devolvió el endpoint y la versión del toolbox.")
+    if not re.fullmatch(r"[A-Za-z0-9-]+", str(version)):
+        raise DeploymentError("La versión del toolbox no es válida para nombrar la conexión.")
+    connection_name = f"{GITHUB_TOOLBOX_CONNECTION_PREFIX}{version}"
+    connections = azd("ai", "connection", "list", *endpoint_args)
+    if not any(item.get("name") == connection_name for item in connections):
+        azd(
+            "ai", "connection", "create", connection_name,
+            "--kind", "remote-tool",
+            "--target", endpoint,
+            "--auth-type", "user-entra-token",
+            "--audience", "https://ai.azure.com",
+            "--metadata", "type=toolbox_MCP",
+            "--metadata", f"toolboxName={GITHUB_TOOLBOX}",
+            "--metadata", f"toolboxVersion={version}",
+            *endpoint_args,
+        )
+    properties = connection_properties(connection_name, endpoint_args)
+    metadata = properties.get("metadata") or {}
+    if (properties.get("category") != "RemoteTool"
+            or properties.get("authType") != "UserEntraToken"
+            or properties.get("target") != endpoint
+            or properties.get("audience") != "https://ai.azure.com"
+            or metadata.get("type") != "toolbox_MCP"
+            or metadata.get("toolboxName") != GITHUB_TOOLBOX
+            or metadata.get("toolboxVersion") != str(version)):
+        raise DeploymentError(
+            f"La conexión {connection_name} tiene una configuración diferente; "
+            "revísala sin modificar conexiones usadas por otras versiones."
+        )
+    if promote:
+        azd("ai", "toolbox", "publish", GITHUB_TOOLBOX, str(version), *endpoint_args)
+        published = azd("ai", "toolbox", "show", GITHUB_TOOLBOX, *endpoint_args)
+        if ((published.get("version") or {}).get("version") != str(version)
+                or not toolbox_matches(published, expected_tools)
+                or published.get("endpoint") != endpoint):
+            raise DeploymentError("La versión publicada del toolbox no coincide con la esperada.")
+    return endpoint, connection_name
+
+
 def deploy(resource_group):
     account = az("account", "show")
     if account["user"]["type"] != "user":
@@ -325,10 +494,16 @@ def deploy(resource_group):
     publisher_client_id = ensure_github_publisher(resource_group, storage_id, owner, owner_id)
     ensure_source(endpoint, storage_id)
     ensure_base(endpoint)
+    toolbox_endpoint, toolbox_connection = ensure_github_toolbox(
+        resource_group, outputs["foundryName"]["value"], outputs["projectName"]["value"]
+    )
     print(f"Storage: {outputs['storageName']['value']}/{outputs['containerName']['value']}")
     print(f"Foundry: {outputs['foundryName']['value']}; proyecto: "
           f"{outputs['projectName']['value']}")
     print(f"Search: {endpoint}; knowledge source: {SOURCE_NAME}; knowledge base: {BASE_NAME}")
+    print(f"GitHub MCP toolbox: {toolbox_endpoint}")
+    print(f"Conexión para el agente: {toolbox_connection}")
+    print("Cada usuario debe autorizar el conector GitHub mediante OAuth antes de usarlo.")
     print("Variables de GitHub Actions para configurar en los cinco repositorios:")
     print(f"  BRAIN_AZURE_CLIENT_ID={publisher_client_id}")
     print(f"  BRAIN_AZURE_TENANT_ID={account['tenantId']}")

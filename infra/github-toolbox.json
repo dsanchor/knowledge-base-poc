@@ -1,0 +1,27 @@
+{
+  "description": "GitHub repository exploration with managed per-user OAuth.",
+  "tools": [
+    {
+      "type": "toolbox_search_preview"
+    },
+    {
+      "type": "mcp",
+      "server_label": "github",
+      "server_url": "https://api.githubcopilot.com/mcp",
+      "project_connection_id": "brain-github-mcp",
+      "headers": {
+        "X-MCP-Readonly": "true"
+      },
+      "allowed_tools": [
+        "get_file_contents",
+        "search_code",
+        "list_branches",
+        "list_tags",
+        "list_commits",
+        "get_commit",
+        "search_commits"
+      ],
+      "require_approval": "always"
+    }
+  ]
+}

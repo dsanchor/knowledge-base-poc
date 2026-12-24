@@ -28,6 +28,7 @@ La documentación generada es una interpretación del código, no una especifica
 | [`skills/acquire-codebase-knowledge/LICENSE`](skills/acquire-codebase-knowledge/LICENSE) | Licencia MIT del skill de origen. |
 | [`infra/`](infra/) | Plantilla Bicep, scripts de despliegue y configuración, y pruebas de infraestructura. |
 | [`infra/README.md`](infra/README.md) | Requisitos, despliegue de Azure, identidad, permisos, costes y resolución de problemas. |
+| [`agent/instructions.md`](agent/instructions.md) | Instrucciones del agente Cerebro para consultar la knowledge base y explorar GitHub en modo lectura. |
 
 El skill procede de [github/awesome-copilot](https://github.com/github/awesome-copilot/tree/72b50b3a8e3730d0d4f715cb8202740894414f74/skills/acquire-codebase-knowledge), commit `72b50b3a8e3730d0d4f715cb8202740894414f74`, versión `1.3` según su `SKILL.md`. Los archivos del skill se han copiado sin modificar; la licencia se ha añadido junto a ellos.
 
@@ -47,7 +48,64 @@ El skill trabaja con siete documentos en `docs/codebase/`:
 | `TESTING.md` | Pruebas | No |
 | `CONCERNS.md` | Riesgos y aspectos a revisar | No |
 
-El workflow de publicación copia únicamente los cinco documentos permitidos al contenedor compartido, con la ruta `<repositorio>/<archivo>.md`. Cada repositorio mantiene su propia documentación y su propio prefijo.
+El workflow de publicación copia únicamente los cinco documentos permitidos al contenedor compartido, con la ruta `<propietario>/<repositorio>/<archivo>.md`. Añade a la copia publicada la identidad y URL del repositorio, la rama de publicación y la ruta del documento, sin modificar los archivos originales. Cada repositorio mantiene su propia documentación y su propio prefijo.
+
+## Agente Cerebro
+
+El agente utiliza [`agent/instructions.md`](agent/instructions.md) para responder preguntas sobre servicios y repositorios. Para las preguntas técnicas, consulta primero `kb-brain`; cuando necesita comprobar código, versiones, integraciones o historia, explora de forma acotada los repositorios autorizados mediante GitHub MCP. Sus respuestas distinguen la documentación indexada del código comprobado e incluyen las referencias disponibles.
+
+Las instrucciones de exploración están inspiradas en [codebase-exploration](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/codebase-exploration/SKILL.md). Son instrucciones propias del agente: no instalan automáticamente ese skill ni conceden acceso a las herramientas.
+
+### Crear el agente en el portal de Foundry
+
+La infraestructura prepara los recursos de conocimiento y el toolbox. El agente, su configuración de herramientas y la incorporación de Foundry IQ y del toolbox se realizan **manualmente en el portal**.
+
+#### 1. Crear el agente y seleccionar el harness
+
+1. Abrir [Microsoft Foundry](https://ai.azure.com/nextgen), activar la experiencia **New Foundry** y seleccionar el proyecto `brain`.
+2. Comprobar que hay un modelo desplegado compatible con el Copilot harness, razonamiento y llamadas a herramientas. La infraestructura define `gpt-6.1-sol` con SKU Global y 1.000.000 TPM, sujeto a cuota y disponibilidad; confirma su compatibilidad con el agente antes de seleccionarlo. Consulta la [guía de infraestructura](infra/README.md).
+3. En **Build an agent**, seleccionar **Create an agent**, indicar un nombre, mantener el modo **Text** y seleccionar **Use the Microsoft Copilot harness**. Crear el agente.
+4. En el selector de modelo del agente, seleccionar el despliegue **`gpt-6.1-sol`** y copiar el contenido de [`agent/instructions.md`](agent/instructions.md) en las instrucciones. Si el despliegue no aparece, comprobar su disponibilidad y compatibilidad con el Copilot harness en el proyecto.
+
+El harness se selecciona al crear el agente; durante la preview inicial no se puede cambiar en un agente existente. Consultar [Copilot harness en Foundry](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness).
+
+#### 2. Configurar las herramientas del harness
+
+En **Tools → Harness tools**, configurar explícitamente:
+
+| Herramienta | Estado |
+|---|---|
+| **Shell** | Activada |
+| **Subagents** | Activada |
+| **File system read** | Activada |
+| **File system write** | Desactivada |
+| **Web** | Desactivada |
+
+Seleccionar **Done**. No añadir tampoco una herramienta de **Web search** independiente: es distinta de **Web**, que obtiene contenido de una URL.
+
+**Shell no es de solo lectura**: puede escribir archivos o acceder a la red si el entorno lo permite, aunque **File system write** y **Web** estén desactivadas. Las instrucciones de lectura del agente tampoco constituyen una barrera de seguridad. Antes de usar el agente con datos sensibles, revisar los permisos, el aislamiento, el acceso a red y las políticas aplicables.
+
+#### 3. Añadir Foundry IQ
+
+En la sección **Tools** del agente, añadir manualmente la knowledge base `kb-brain` de Foundry IQ. Si se configura como MCP, usar su endpoint y una conexión de proyecto autenticada; seguir la [guía de conexión de Foundry IQ](https://learn.microsoft.com/azure/foundry/agents/how-to/foundry-iq-connect). La identidad utilizada necesita permisos de lectura en Search.
+
+La conexión existente `search-brain` apunta al servicio de Search: no implica que la conexión MCP a la knowledge base esté creada. La infraestructura de este repositorio no crea esa conexión MCP.
+
+#### 4. Añadir el toolbox de GitHub
+
+En **Tools**, añadir manualmente el toolbox `brain-github`. Seleccionar su endpoint versionado y la conexión de proyecto `brain-github-tb-v<versión>` que muestra el despliegue; ambos deben corresponder a la misma versión. Tool Search permite descubrir las operaciones de GitHub bajo demanda.
+
+El conector utiliza OAuth gestionado y cada persona debe autorizar su propia cuenta GitHub. La configuración solicita solo operaciones de lectura, pero el scope OAuth `repo` puede conceder permisos de escritura amplios: revisar el consentimiento y validar las operaciones disponibles antes de usarlo. Los detalles están en [Toolbox GitHub MCP](infra/README.md#toolbox-github-mcp).
+
+#### 5. Guardar y comprobar
+
+Seleccionar **Save and start new chat** y esperar a que la nueva versión esté activa. Probar una pregunta que pueda responderse desde `kb-brain`, otra que requiera contrastar código en GitHub y un caso sin resultados. Revisar las llamadas, las fuentes y las referencias; probar también una denegación de acceso y una fuente no disponible.
+
+En **Build → Agents → Traces**, comprobar que la ejecución genera una traza en el Application Insights conectado. Las trazas pueden contener información sensible; consultar permisos, privacidad y costes en la [guía de infraestructura](infra/README.md#trazas-del-agente).
+
+Para llamar al toolbox, comprobar los permisos de la identidad del agente en el proyecto, además de los de la persona que lo utiliza. Revisar los requisitos de roles, consentimiento y conectividad en la documentación de Foundry.
+
+La PoC no configura permisos documentales por usuario en el índice: las instrucciones del agente no sustituyen los controles de acceso. Antes de compartirlo, validar la identidad efectiva de cada herramienta y aislar o filtrar el contenido según corresponda. La infraestructura configura el toolbox y sus conexiones; no crea el agente ni la conexión MCP a `kb-brain`. La conectividad, el consentimiento, las aprobaciones MCP y las capacidades del harness deben comprobarse en el entorno de Foundry.
 
 ## Guía paso a paso
 
@@ -294,17 +352,19 @@ El skill original realiza un análisis completo y genera siete documentos; un pr
 3. Incorporar el workflow `publish-codebase-docs.yml` a cada repositorio consumidor. Los cinco servicios de ejemplo incluyen su propia copia en `.github/workflows/`. El workflow usa GitHub OIDC y necesita las variables configuradas y el rol **Storage Blob Data Contributor** sobre el contenedor.
 4. Fusionar la documentación revisada en `main`. Cualquier cambio bajo `docs/codebase/` en un push a `main` activa el workflow de publicación; también se puede ejecutar manualmente desde Actions en `main`. Comprobar el resultado de la ejecución.
 
-El workflow publica únicamente `ARCHITECTURE.md`, `CONVENTIONS.md`, `INTEGRATIONS.md`, `STACK.md` y `STRUCTURE.md`, bajo `<repositorio>/<archivo>.md`. Los cambios de `CONCERNS.md`, `TESTING.md` u otros archivos de `docs/codebase/` también lo activan, pero esos archivos no se publican. En cada ejecución se sobrescriben los cinco blobs permitidos presentes, aunque su contenido no haya cambiado; si falta un archivo permitido, se elimina su blob.
+El workflow publica únicamente `ARCHITECTURE.md`, `CONVENTIONS.md`, `INTEGRATIONS.md`, `STACK.md` y `STRUCTURE.md`, bajo `<propietario>/<repositorio>/<archivo>.md`. Los cambios de `CONCERNS.md`, `TESTING.md` u otros archivos de `docs/codebase/` también lo activan, pero esos archivos no se publican. En cada ejecución se sobrescriben los cinco blobs permitidos presentes, aunque su contenido no haya cambiado; si falta un archivo permitido, se elimina su blob. La cabecera indica la rama que publica el documento, no necesariamente la versión de código analizada: esa versión se conserva en el propio documento.
+
+Al migrar desde el prefijo anterior `<repositorio>/`, el workflow no elimina los blobs antiguos. Su limpieza es manual y debe limitarse a los prefijos antiguos que correspondan.
 
 ### 8. Verificar la ingesta y consultar
 
-1. Comprobar los blobs publicados, sustituyendo los valores por la cuenta y el nombre real del repositorio:
+1. Comprobar los blobs publicados, sustituyendo los valores por la cuenta, el propietario y el nombre real del repositorio:
 
    ```bash
    az storage blob list \
      --account-name <cuenta-storage> \
      --container-name github-knowledge \
-     --prefix <repositorio>/ \
+     --prefix <propietario>/<repositorio>/ \
      --auth-mode login \
      --query "[].name" \
      --output table
