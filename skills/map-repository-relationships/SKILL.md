@@ -63,10 +63,10 @@ extraction or entity resolution succeeded.
    necessary identifier migration outside the graph document: reconciliation
    of prior graph nodes and edges is a separate operation. A shared identifier
    does not guarantee that the extractor will merge entities.
-5. Write the facts-only document using the contract below. Keep entity names,
-   types, identifiers and evidence close to each relationship so each block
-   remains understandable when extracted as a fragment. A repository can have
-   no supported relationships; never fabricate one.
+5. Write the facts-only document using the contract below. Describe relationships
+   in clear natural language, with names and evidence close to each assertion so
+   it remains understandable when extracted as a fragment. A repository can
+   have no supported relationships; never fabricate one.
 6. Check every relationship's evidence, direction, entity types and identifier
    consistency. Check that the document has provenance and contains neither
    secrets nor unsupported assertions, speculative sections or review status.
@@ -75,8 +75,9 @@ extraction or entity resolution succeeded.
 
 ## Entity and relationship vocabulary
 
-Use only these entity types and directed relationship types until the shared
-ontology is explicitly revised:
+Describe only facts that fit these entity types and directed relationship
+types until the shared ontology is explicitly revised. These are semantic
+constraints, not labels or exact predicate names required in the prose:
 
 | Entity | Meaning |
 |---|---|
@@ -104,20 +105,48 @@ read/write direction only when supported by evidence.
 
 ## Output contract
 
-Write one Markdown document with:
+Write one readable Markdown document with:
 
-1. **Document identity and provenance:** contract version `2.0`, stable
+1. **Document identity and provenance:** contract version `3.0`, stable
    document ID, source type `github`, owner/repository and URL, source document
    path, analyzed code commit, and extraction date. Do not invent a future
    publication branch or documentation commit.
-2. **Evidence-backed relationships:** one positive, direct relationship per
-   block. Include the source and destination types, identifiers and descriptive
-   names; one permitted predicate; a concrete repository-relative evidence
-   path and symbol or line when available; the owner/repository and analyzed
-   commit. Where relevant, include an observed protocol, method and path, or
-   read/write direction, only when supported. Repeat provenance in each block
-   so it remains useful when chunked. Reuse an entity's identifier, type and
-   name consistently throughout the document.
+2. **Evidence-backed relationships:** use short, descriptive sections and
+   natural-language sentences, grouping related facts where useful. State
+   explicitly who does what to which named entity, in the supported direction.
+   Do not require numbered relationships, a separate block per relationship,
+   ontology labels, or the exact predicate names in the document. Include a
+   concrete repository-relative evidence path and symbol or line when available
+   close to each assertion. Where relevant, include an observed protocol,
+   method and path, or read/write direction, only when supported.
+3. Use a consistent descriptive name and stable identifier for each entity.
+   Introduce identifiers naturally near the relevant entities; avoid repeating
+   identifiers or document-wide provenance in every sentence. Repeat names,
+   context or evidence when necessary for a section to remain understandable
+   as an independent fragment. Do not imply that locally scoped identifiers
+   establish identity across repositories.
+
+For example, the following style is illustrative; the names and path are not
+evidence about a real repository:
+
+```markdown
+# Technical relationships of Payment Orchestrator
+
+Contract: 3.0
+Document ID: github:example/payment-orchestrator:relationships
+Source: github, example/payment-orchestrator
+Repository: https://github.com/example/payment-orchestrator
+Source document: docs/graph/RELATIONSHIPS.md
+Analyzed commit: <SHA>
+Extraction date: <date>
+
+## Payments API
+
+Payment Orchestrator (`github:example/payment-orchestrator:component:payment-orchestrator`)
+exposes `POST /payments` (`github:example/payment-orchestrator:interface:post-payments`).
+
+Evidence: `src/main/java/example/PaymentController.java`, method `createPayment`.
+```
 
 Do not add an entity inventory, candidate relations, open questions, negative
 statements, approval labels, or update and retirement instructions to this
@@ -125,6 +154,10 @@ document: an extractor can interpret them as facts. If analysis succeeds but
 finds no supported relationships, include the provenance and the neutral
 count `Relationship count: 0`; report the reason separately. This is different
 from an analysis failure, which must not produce a replacement document.
+
+The example illustrates formatting only; do not copy it unless the repository
+evidence supports the facts. Extraction from prose and entity resolution are
+not guaranteed and must be validated independently.
 
 The extraction date is the date the analysis is performed, not the commit
 date. Preserve the existing extraction date when the analyzed commit and the
