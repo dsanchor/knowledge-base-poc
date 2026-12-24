@@ -35,6 +35,11 @@ extraction or entity resolution succeeded.
   evidence of a component's behavior, not separate components. Exclude CI,
   tests and development tooling unless the workflow explicitly scopes them as
   subjects of the graph; never mix them with application runtime by default.
+- Model a system and component as distinct entities only when a logical system
+  and the component's membership in it are evidenced. A repository, Maven
+  artifact, application name or single service alone does not establish a
+  separate system or membership. A service can be described as a component
+  without inventing a system around it.
 - Do not claim human approval. The workflow or pull request manages review
   independently of the content generated for graph ingestion.
 
@@ -52,13 +57,22 @@ extraction or entity resolution succeeded.
    analyzed commit. If evidence conflicts or is incomplete, omit the
    relationship and report the uncertainty outside the graph document.
 4. Use an established canonical identifier only when an authoritative source
-   available within the authorized scope defines it for that entity. Otherwise
-   construct a stable repository-scoped identifier, for example
+   available within the authorized scope identifies the entity and evidence
+   ties the observed local entity to it. An explicitly authorized shared API
+   contract or catalog can provide a common, version-specific interface
+   identity; record its accessible location and version near the assertion,
+   alongside the evidence from the checked-out repository. A similar name,
+   route, protocol or configurable address alone does not establish this
+   identity or identify a provider. Do not fetch a shared source unless the
+   workflow authorizes it. Otherwise construct a stable repository-scoped
+   identifier, for example
    `github:<owner>/<repo>:<entity-type>:<local-key>`. Derive the local key
    deterministically from the entity's declared identity, not from its
    position or extraction date, and reuse it across runs. An external
    interface without an authoritative shared identity remains locally scoped;
    do not identify its provider or equate it with another repository's entity.
+   Record evidenced alternative names as descriptions of the same entity, not
+   as proof that another entity with a similar name is identical.
    Preserve existing identifiers when they meet these rules. Report any
    necessary identifier migration outside the graph document: reconciliation
    of prior graph nodes and edges is a separate operation. A shared identifier
@@ -81,9 +95,9 @@ constraints, not labels or exact predicate names required in the prose:
 
 | Entity | Meaning |
 |---|---|
-| `Sistema` | Logical application or system grouping components. |
-| `Componente` | Relevant executable or deployable unit, such as a service, program or batch job. |
-| `Interfaz` | Identifiable API, transaction or integration contract. |
+| `Sistema` | Evidenced logical application or system grouping components; not automatically a repository or service. |
+| `Componente` | Relevant executable or deployable unit, such as a service, program or batch job; it need not have an identified system. |
+| `Interfaz` | Identifiable API, transaction or integration contract; a shared identity requires evidence. |
 | `AlmacenDatos` | Identifiable data store or file used by a component. |
 | `Evento` | Identifiable type of event or message exchanged by components. |
 
